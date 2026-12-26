@@ -166,7 +166,7 @@ local state = {
 	antiStun = false,
 	antiRagdoll = false,
 	lockOnEnabled = false,
-	autoQTE = false,
+	autoQTE = true,
 	wallComboAnywhere = false,
 	stickBehind = false,
 	stickAxis = "Z (behind)", -- which offset the distance slider edits
@@ -179,6 +179,10 @@ local state = {
 	-- Items
 	itemEspEnabled = false,
 	espWindowOpen = false,
+	espSound = true,
+	espSoundVolume = 1,
+	espBackpack = true,
+	espWinKey = "LeftAlt",
 	spectateItem = false, -- no control any more; the code that reads it stays inert
 
 	-- Visuals
@@ -186,8 +190,7 @@ local state = {
 	brightnessValue = -1, -- Lighting.Brightness chosen on the slider; -1 = follow the game's own value
 	weatherChoice = "Game default",
 	worldScene = "Normal",
-	sandevistan = false,
-	sandyRate = 0, -- afterimages per second; 0 leaves the game's own spawner on
+	auraM1 = false,
 	lowQuality = false,
 	lowQualityFar = false, -- same clean-up, render quality left as the player has it
 	noFog = false,
@@ -1288,20 +1291,55 @@ local ITEM_COLORS = {
 }
 local ITEM_COLOR_FALLBACK = Color3.fromRGB(210, 170, 255)
 
+-- Priority read from the JSD ESP dropdown order (rows there sort by priority * 1000 + index).
+local ITEM_PRIORITY = {
+	["Stand Arrow"] = 1, ["Temp V"] = 2, ["Helmet of Peace"] = 3, ["Railgun"] = 4, ["Death Note"] = 5,
+	["Magic Rod"] = 6, ["Molly Hammer"] = 7, ["Daybreak"] = 8, ["C4"] = 10, ["Frisbee"] = 11,
+	["Heavy Rifle"] = 12, ["Meeseeks Box"] = 13, ["Cursed Technique Scroll"] = 14,
+}
+
 local function getItemColor(name)
 	return ITEM_COLORS[name] or ITEM_COLOR_FALLBACK
 end
 
 local function clearItemESP()
-	for _, entry in pairs(itemEspInstances) do
-		if entry.highlight then
-			entry.highlight:Destroy()
-		end
-		if entry.billboard then
-			entry.billboard:Destroy()
-		end
+	for key, entry in pairs(itemEspInstances) do
+		entry.billboard:Destroy()
+		itemEspInstances[key] = nil
 	end
-	table.clear(itemEspInstances)
+end
+
+-- Billboard values (220x40, offset 2.5, 10000 studs, GothamBold 14) were read from the JSD ESP labels in game.
+local function itemBillboard(key, adornee, text, color, offset)
+	local entry = itemEspInstances[key]
+	if entry and (entry.adornee ~= adornee or not entry.billboard.Parent) then
+		entry.billboard:Destroy()
+		entry = nil
+	end
+	if not entry then
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "JSHubItemInfo"
+		bb.Size = UDim2.fromOffset(220, 40)
+		bb.StudsOffset = Vector3.new(0, offset, 0)
+		bb.AlwaysOnTop = true
+		bb.MaxDistance = 10000
+		bb.Adornee = adornee
+		bb.Parent = adornee
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.TextStrokeTransparency = 0
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 14
+		lbl.Parent = bb
+		entry = { billboard = bb, label = lbl, adornee = adornee }
+		itemEspInstances[key] = entry
+	end
+	entry.label.Text = text
+	-- The rainbow loop owns the scroll's colour.
+	if text ~= "Cursed Technique Scroll" then
+		entry.label.TextColor3 = color
+	end
 end
 
 local function updateItemESP()
@@ -1309,62 +1347,91 @@ local function updateItemESP()
 		clearItemESP()
 		return
 	end
-	local items = getSpawnedItems()
-	local activeSet = {}
-	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-
-	for _, info in ipairs(items) do
-		activeSet[info.tool] = true
-		local color = getItemColor(info.tool.Name)
-		local entry = itemEspInstances[info.tool]
-		if not entry then
-			local hl = Instance.new("Highlight")
-			hl.Name = "JSHubItemESP"
-			hl.FillColor = color
-			hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-			hl.FillTransparency = 0.45
-			hl.OutlineTransparency = 0
-			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-			hl.Adornee = info.tool
-			hl.Parent = info.tool
-
-			local bb = Instance.new("BillboardGui")
-			bb.Name = "JSHubItemInfo"
-			bb.Size = UDim2.fromOffset(160, 36)
-			bb.StudsOffset = Vector3.new(0, 2.2, 0)
-			bb.AlwaysOnTop = true
-			bb.Adornee = info.part
-			bb.Parent = info.part
-
-			local lbl = Instance.new("TextLabel")
-			lbl.Size = UDim2.fromScale(1, 1)
-			lbl.BackgroundTransparency = 1
-			lbl.TextColor3 = color
-			lbl.TextStrokeTransparency = 0.2
-			lbl.Font = Enum.Font.GothamBold
-			lbl.TextSize = 13
-			lbl.Parent = bb
-
-			entry = { highlight = hl, billboard = bb, label = lbl }
-			itemEspInstances[info.tool] = entry
-		end
-		local dist = myRoot and math.floor((info.part.Position - myRoot.Position).Magnitude) or 0
-		entry.label.Text = string.format("%s\n%dm", info.tool.Name, dist)
+	local active = {}
+	for _, info in ipairs(getSpawnedItems()) do
+		active[info.tool] = true
+		itemBillboard(info.tool, info.part, info.tool.Name, getItemColor(info.tool.Name), 2.5)
 	end
-
-	for tool, entry in pairs(itemEspInstances) do
-		if not activeSet[tool] or not tool.Parent then
-			if entry.highlight then
-				entry.highlight:Destroy()
+	-- Items other players carry, shown over their head.
+	if state.espBackpack then
+		for _, p in ipairs(Players:GetPlayers()) do
+			local char = p ~= LocalPlayer and p.Character
+			local head = char and char:FindFirstChild("Head")
+			if head then
+				local names = {}
+				for _, holder in ipairs({ p:FindFirstChildOfClass("Backpack") or char, char }) do
+					for _, tool in ipairs(holder:GetChildren()) do
+						if tool:IsA("Tool") and ITEM_PRIORITY[tool.Name] and not table.find(names, tool.Name) then
+							names[#names + 1] = tool.Name
+						end
+					end
+				end
+				if #names > 0 then
+					table.sort(names, function(a, b)
+						return ITEM_PRIORITY[a] < ITEM_PRIORITY[b]
+					end)
+					active[p] = true
+					itemBillboard(p, head, table.concat(names, ", "), getItemColor(names[1]), 3.5)
+				end
 			end
-			if entry.billboard then
-				entry.billboard:Destroy()
-			end
-			itemEspInstances[tool] = nil
+		end
+	end
+	for key, entry in pairs(itemEspInstances) do
+		if not active[key] then
+			entry.billboard:Destroy()
+			itemEspInstances[key] = nil
 		end
 	end
 end
 
+-- Rainbow Cursed Technique Scroll: a highlight on the world item, its ESP label and its window row dot.
+local RAINBOW = { dots = setmetatable({}, { __mode = "k" }), glows = {} }
+do
+	function RAINBOW.clear()
+		for tool, hl in pairs(RAINBOW.glows) do
+			hl:Destroy()
+			RAINBOW.glows[tool] = nil
+		end
+	end
+	track(RunService.Heartbeat:Connect(function()
+		if SCRIPT_DESTROYED then
+			return
+		end
+		local color = Color3.fromHSV(os.clock() * 0.4 % 1, 0.9, 1)
+		local live = {}
+		for _, info in ipairs(getSpawnedItems()) do
+			local tool = info.tool
+			if tool.Name == "Cursed Technique Scroll" then
+				live[tool] = true
+				local hl = RAINBOW.glows[tool]
+				if not hl or hl.Parent ~= tool then
+					hl = Instance.new("Highlight")
+					hl.Name = "JSHubScrollRainbow"
+					hl.FillTransparency = 0.35
+					hl.Adornee = tool
+					hl.Parent = tool
+					RAINBOW.glows[tool] = hl
+				end
+				hl.FillColor, hl.OutlineColor = color, color
+				hl.DepthMode = state.itemEspEnabled and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
+				local entry = itemEspInstances[tool]
+				if entry then
+					entry.label.TextColor3 = color
+				end
+			end
+		end
+		for tool, hl in pairs(RAINBOW.glows) do
+			if not live[tool] then
+				hl:Destroy()
+				RAINBOW.glows[tool] = nil
+			end
+		end
+		for dot in pairs(RAINBOW.dots) do
+			dot.BackgroundColor3 = color
+		end
+	end))
+	HOOK_UNDO[#HOOK_UNDO + 1] = RAINBOW.clear
+end
 
 -- PS Flight animation patching & hover synchronization (never mutates frozen Flight module table)
 local function applyFlightAnimToInstance(flightObj)
@@ -2172,7 +2239,297 @@ local function installCombatHooks(combat, dash)
 	end
 
 	installFlightHook()
+	if HUB_ENV.JSHubShouts then
+		HUB_ENV.JSHubShouts(getCombat())
+	end
 end
+
+-- Shouts (the quote wheel on V) at any time: the wheel asks Combat:GetState("NoEmote") before opening and before
+-- firing, so only that module is told "no". Everything else in the game still sees the real state.
+do
+	local UIS = game:GetService("UserInputService")
+	local hooked, wasOpen = nil, false
+
+	HUB_ENV.JSHubShouts = function(combat)
+		if not combat or combat == hooked or type(combat.GetState) ~= "function" then
+			return
+		end
+		hooked = combat
+		local own, original = rawget(combat, "GetState"), combat.GetState
+		combat.GetState = function(self, name, ...)
+			if name == "NoEmote" then
+				local caller = debug.info(2, "s")
+				if caller and string.find(caller, "Icons.Quotes", 1, true) then
+					return false
+				end
+			end
+			return original(self, name, ...)
+		end
+		HOOK_UNDO[#HOOK_UNDO + 1] = function()
+			rawset(combat, "GetState", own)
+		end
+	end
+
+	track(RunService.Heartbeat:Connect(function()
+		local gui = PlayerGui:FindFirstChild("Quotes")
+		wasOpen = gui ~= nil and gui.Enabled
+	end))
+	-- Moves that bind V themselves (mechs) or build mode can swallow the key; toggle the wheel if the game did not.
+	track(UIS.InputBegan:Connect(function(input)
+		if input.KeyCode ~= Enum.KeyCode.V or UIS:GetFocusedTextBox() then
+			return
+		end
+		local before = wasOpen
+		-- Signals are deferred here: task.defer ran before the game's own V handler, so both toggled and the wheel
+		-- closed again. Waiting for the next step lets the game go first.
+		task.spawn(function()
+			task.wait()
+			local gui = PlayerGui:FindFirstChild("Quotes")
+			if gui and gui.Enabled == before then
+				gui.Enabled = not before
+			end
+		end)
+	end))
+end
+
+-- Shout wheel: every shout on one ring, with a slider for how many are shown. The server drops a shout sent less
+-- than about 2 s after the previous one, and repeats sent in that time restart the wait (measured, place version
+-- 11161), so a pick made too early is held and sent once, as soon as the server will take it.
+;(function()
+	local UIS = game:GetService("UserInputService")
+	local SoundService = game:GetService("SoundService")
+	local SERVER_COOLDOWN = 2.1 -- seconds: 1.85 was dropped, 2.05 accepted
+
+	local ok, wiki = pcall(function()
+		return require(ReplicatedStorage.Modules.Shared.Game.QuotesWiki)
+	end)
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local quoteRemotes = remotes and remotes:FindFirstChild("Quotes")
+	local request = quoteRemotes and quoteRemotes:FindFirstChild("Request")
+	if not (ok and type(wiki) == "table" and request) then
+		warn("[JumpShowdownHub] shout wheel: QuotesWiki or Remotes.Quotes.Request not found")
+		return
+	end
+	local ids = {}
+	for id in pairs(wiki) do
+		if type(id) == "number" then
+			ids[#ids + 1] = id
+		end
+	end
+	table.sort(ids)
+	if #ids == 0 then
+		return
+	end
+
+	state.shoutCount = #ids
+	local function shownCount()
+		return math.clamp(math.floor(state.shoutCount), 1, #ids)
+	end
+
+	local ui -- everything built for the current Quotes ScreenGui
+	local queued, lastSent, dragging = nil, -math.huge, false
+
+	local function teardown()
+		if not ui then
+			return
+		end
+		for _, b in ipairs(ui.buttons) do
+			b:Destroy()
+		end
+		ui.panel:Destroy()
+		if ui.circle.Parent then
+			ui.circle.Size = ui.circleSize
+			for _, b in ipairs(ui.originals) do
+				b.Visible = true
+			end
+		end
+		ui, dragging = nil, false
+	end
+	HOOK_UNDO[#HOOK_UNDO + 1] = teardown
+
+	-- The 8 equipped slots come first, in the game's order, then every other shout.
+	local function order()
+		local list, used = {}, {}
+		local folder = LocalPlayer:FindFirstChild("Quotes")
+		local page = folder and folder:FindFirstChild("page_1")
+		for slot = 1, 8 do
+			local id = page and page:GetAttribute("slot_" .. slot)
+			if wiki[id] then
+				list[#list + 1] = { id = id, slot = slot }
+				used[id] = true
+			end
+		end
+		for _, id in ipairs(ids) do
+			if not used[id] then
+				list[#list + 1] = { id = id }
+			end
+		end
+		return list
+	end
+
+	local function build(gui)
+		local holder = gui:FindFirstChild("Holder")
+		local circle = holder and holder:FindFirstChild("QuoteCircle")
+		local listHolder = holder and holder:FindFirstChild("ListHolder")
+		local originals = {}
+		for slot = 1, 8 do
+			originals[slot] = circle and circle:FindFirstChild(tostring(slot))
+			if not originals[slot] then
+				return -- the game has not finished filling the wheel
+			end
+		end
+		if not listHolder then
+			return
+		end
+		listHolder.ZIndex = 20 -- the bigger circle reaches under the slot list
+		ui = { gui = gui, holder = holder, circle = circle, circleSize = circle.Size, listHolder = listHolder,
+			originals = originals, buttons = {}, items = {} }
+
+		local entries = order()
+		for i = 1, #entries do
+			local button = originals[1]:Clone() -- a clone carries no connections of the game's
+			button.Name = "JSHubShout" .. i
+			button.Visible = false
+			button.Parent = circle
+			ui.buttons[i] = button
+			button.MouseButton1Down:Connect(function()
+				local item = ui and ui.items[i]
+				if item and not listHolder.Visible then
+					queued = item.id
+					pcall(function()
+						SoundService.GUI.Success:Play()
+					end)
+				end
+			end)
+			button.MouseButton2Down:Connect(function()
+				local item = ui and ui.items[i]
+				-- Changing what an equipped slot holds stays the game's job.
+				if item and item.slot and type(firesignal) == "function" then
+					firesignal(originals[item.slot].MouseButton2Down)
+				end
+			end)
+		end
+
+		local panel = Instance.new("Frame")
+		panel.Name = "JSHubShoutPanel"
+		panel.AnchorPoint, panel.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 8)
+		panel.Size, panel.ZIndex = UDim2.fromOffset(320, 56), 50
+		panel.BackgroundColor3, panel.BackgroundTransparency = Color3.fromRGB(25, 25, 28), 0.3
+		panel.BorderSizePixel, panel.Active = 0, true
+		Instance.new("UICorner", panel)
+		local label = Instance.new("TextLabel")
+		label.Position, label.Size = UDim2.fromOffset(10, 8), UDim2.new(1, -20, 0, 14)
+		label.BackgroundTransparency, label.TextXAlignment = 1, Enum.TextXAlignment.Left
+		label.Font, label.TextSize, label.TextColor3 = Enum.Font.GothamMedium, 13, Color3.new(1, 1, 1)
+		label.Parent = panel
+		local bar = Instance.new("TextButton")
+		bar.Text, bar.AutoButtonColor, bar.BorderSizePixel = "", false, 0
+		bar.Position, bar.Size = UDim2.fromOffset(10, 34), UDim2.new(1, -84, 0, 10)
+		bar.BackgroundColor3 = Color3.fromRGB(70, 70, 76)
+		bar.Parent = panel
+		local fill = Instance.new("Frame")
+		fill.BorderSizePixel, fill.BackgroundColor3 = 0, Color3.new(1, 1, 1)
+		fill.Parent = bar
+		local box = Instance.new("TextBox")
+		box.Position, box.Size = UDim2.new(1, -66, 0, 26), UDim2.fromOffset(56, 24)
+		box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(45, 45, 52), 0
+		box.Font, box.TextSize, box.TextColor3 = Enum.Font.GothamMedium, 13, Color3.new(1, 1, 1)
+		box.ClearTextOnFocus = false
+		box.Parent = panel
+		box.FocusLost:Connect(function()
+			local value = tonumber(box.Text)
+			if value and value == value then
+				state.shoutCount = math.clamp(math.floor(value + 0.5), 1, #ids)
+			end
+		end)
+		bar.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				local alpha = math.clamp((input.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+				state.shoutCount = math.floor(1 + alpha * (#ids - 1) + 0.5)
+			end
+		end)
+		panel.Parent = gui
+		ui.panel, ui.label, ui.bar, ui.fill, ui.box = panel, label, bar, fill, box
+	end
+
+	local function layout()
+		local screen = ui.holder.AbsoluteSize
+		if screen.X <= 0 or screen.Y <= 0 then
+			return
+		end
+		local entries = order()
+		local count = math.min(shownCount(), #entries, #ui.buttons)
+		-- The game's own size up to 8 shouts, then growing with the count.
+		local normal = math.min(ui.circleSize.X.Scale * screen.X, ui.circleSize.Y.Scale * screen.Y)
+		local largest = math.max(normal, math.min(screen.X, screen.Y) * 0.78)
+		local diameter = normal + (largest - normal) * math.clamp((count - 8) / math.max(#ids - 8, 1), 0, 1)
+		ui.circle.Size = UDim2.fromOffset(diameter, diameter)
+		local icon = normal * 0.225
+		if count > 1 then
+			icon = math.min(icon, 2 * (diameter / 2.3) * math.sin(math.pi / count) * 0.72)
+		end
+		for i, button in ipairs(ui.buttons) do
+			local item = i <= count and entries[i] or nil
+			ui.items[i] = item
+			button.Visible = item ~= nil
+			if item then
+				local angle = (i - 1) / count * 2 * math.pi - math.pi / 2
+				button.Position = UDim2.fromScale(math.cos(angle) / 2.25 + 0.5, math.sin(angle) / 2.35 + 0.5)
+				button.Size = UDim2.fromOffset(icon, icon)
+				local quote = wiki[item.id]
+				button.Image = "rbxassetid://" .. tostring(quote.decal or wiki[1].decal)
+				local vanity = button:FindFirstChild("Vanity")
+				if vanity then
+					vanity.Text = quote.vanity or "NO VANITY"
+					vanity.TextScaled = true
+				end
+			end
+		end
+		for _, b in ipairs(ui.originals) do
+			b.Visible = false
+		end
+	end
+
+	track(RunService.PreRender:Connect(function()
+		local gui = PlayerGui:FindFirstChild("Quotes")
+		if ui and (ui.gui ~= gui or not ui.panel.Parent) then
+			teardown()
+		end
+		if gui and not ui then
+			build(gui)
+		end
+		local wait_ = SERVER_COOLDOWN - (os.clock() - lastSent)
+		if queued and wait_ <= 0 then
+			request:FireServer(queued)
+			queued, lastSent, wait_ = nil, os.clock(), SERVER_COOLDOWN
+		end
+		if not (ui and ui.gui.Enabled) then
+			dragging = false
+			return
+		end
+		layout()
+		ui.label.Text = "Shouts shown" .. (queued and ("   (next in %.1f s)"):format(math.max(wait_, 0)) or "")
+		ui.fill.Size = UDim2.fromScale(#ids > 1 and (shownCount() - 1) / (#ids - 1) or 1, 1)
+		if not ui.box:IsFocused() then
+			ui.box.Text = tostring(shownCount())
+		end
+	end))
+
+	track(UIS.InputChanged:Connect(function(input)
+		if dragging and ui and (input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			local alpha = math.clamp((input.Position.X - ui.bar.AbsolutePosition.X) / math.max(ui.bar.AbsoluteSize.X, 1), 0, 1)
+			state.shoutCount = math.floor(1 + alpha * (#ids - 1) + 0.5)
+		end
+	end))
+	track(UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+end)()
 
 track(LocalPlayer.CharacterAdded:Connect(function()
 	invisTrack = nil
@@ -3153,7 +3510,7 @@ local ESP_WIN = { gui = nil, conns = {}, token = 0, themed = {}, theme = nil }
 do
 	local GuiService = game:GetService("GuiService")
 	local WIN_W, HEAD_H, TAB_H, BODY_H = 230, 28, 24, 220
-	local PAL_W, PAL_H, PAL_ROWS = 200, 120, 24
+	local PAL_H, PAL_ROWS = 110, 24
 
 	local function hexToColor(hex)
 		local r, g, b = tostring(hex or ""):match("^#?(%x%x)(%x%x)(%x%x)$")
@@ -3318,6 +3675,10 @@ do
 		table.clear(ESP_WIN.conns)
 		table.clear(ESP_WIN.themed)
 		ESP_WIN.onTheme = nil
+		if ESP_WIN.releaseKeyListen then
+			ESP_WIN.releaseKeyListen()
+			ESP_WIN.releaseKeyListen = nil
+		end
 		if ESP_WIN.gui then
 			pcall(function()
 				ESP_WIN.gui:Destroy()
@@ -3325,6 +3686,20 @@ do
 			ESP_WIN.gui = nil
 		end
 		state.espWindowOpen = false
+	end
+
+	-- Sound id, volume 1 and speed 1 were captured from the JSD ESP window detecting a test item.
+	function ESP_WIN.playDetectSound()
+		if state.espSoundVolume <= 0 then
+			return
+		end
+		local sound = newInst("Sound", {
+			Name = "JSHubItemDetect",
+			SoundId = "rbxassetid://140047654906018",
+			Volume = math.clamp(state.espSoundVolume, 0, 3),
+		}, game:GetService("SoundService"))
+		sound:Play()
+		game:GetService("Debris"):AddItem(sound, 10)
 	end
 
 	function ESP_WIN.create()
@@ -3361,7 +3736,7 @@ do
 		local main = newInst("Frame", {
 			Name = "Main",
 			Size = UDim2.fromOffset(WIN_W, HEAD_H + TAB_H + BODY_H),
-			Position = UDim2.new(0, 24, 0.5, -136),
+			Position = UDim2.new(1, -248, 0.5, -136),
 			BackgroundTransparency = 0.38,
 			BorderSizePixel = 0,
 			Active = true,
@@ -3385,18 +3760,18 @@ do
 		}, header)
 		T(headLine, "BackgroundColor3", "accent")
 		local title = newInst("TextLabel", {
-			Size = UDim2.new(1, -40, 1, 0),
-			Position = UDim2.fromOffset(10, 0),
+			Size = UDim2.new(1, -30, 1, 0),
+			Position = UDim2.fromOffset(8, 0),
 			BackgroundTransparency = 1,
 			Text = "JSD ESP",
 			Font = Enum.Font.GothamBold,
-			TextSize = 13,
+			TextSize = 12,
 			TextXAlignment = Enum.TextXAlignment.Left,
 		}, header)
 		T(title, "TextColor3", "accent")
 		local minBtn = newInst("TextButton", {
 			Size = UDim2.fromOffset(22, 18),
-			Position = UDim2.new(1, -28, 0.5, -9),
+			Position = UDim2.new(1, -24, 0.5, -9),
 			BackgroundTransparency = 1,
 			Text = "_",
 			Font = Enum.Font.GothamBold,
@@ -3415,6 +3790,13 @@ do
 		}, main)
 		T(tabBar, "BackgroundColor3", "tabbar")
 
+		T(newInst("Frame", {
+			Size = UDim2.new(1, 0, 0, 1),
+			Position = UDim2.new(0, 0, 1, -1),
+			BackgroundTransparency = 0.4,
+			BorderSizePixel = 0,
+		}, tabBar), "BackgroundColor3", "sep")
+
 		local body = newInst("Frame", {
 			Name = "Body",
 			Position = UDim2.fromOffset(0, HEAD_H + TAB_H),
@@ -3424,6 +3806,7 @@ do
 		}, main)
 
 		local pages, tabButtons = {}, {}
+		local shows = {} -- settings controls that re-read state after a config load
 		local activeTab = "Items"
 		local function selectTab(name)
 			activeTab = name
@@ -3449,7 +3832,7 @@ do
 				BackgroundTransparency = 1,
 				Text = tabName,
 				Font = Enum.Font.GothamBold,
-				TextSize = 12,
+				TextSize = 11,
 			}, btn)
 			local underline = newInst("Frame", {
 				Size = UDim2.new(0.7, 0, 0, 2),
@@ -3457,8 +3840,9 @@ do
 				BorderSizePixel = 0,
 			}, btn)
 			local sepLine = newInst("Frame", {
-				Size = UDim2.new(0, 1, 1, 0),
-				Position = UDim2.new(1, 0, 0, 0),
+				Size = UDim2.new(0, 1, 0.5, 0),
+				Position = UDim2.new(1, 0, 0.25, 0),
+				BackgroundTransparency = 0.5,
 				BorderSizePixel = 0,
 			}, btn)
 			T(sepLine, "BackgroundColor3", "sep")
@@ -3486,12 +3870,7 @@ do
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		}, pages.Items)
 		T(scroll, "ScrollBarImageColor3", "accent")
-		newInst("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
-		newInst("UIPadding", {
-			PaddingTop = UDim.new(0, 4),
-			PaddingLeft = UDim.new(0, 4),
-			PaddingRight = UDim.new(0, 6),
-		}, scroll)
+		newInst("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
 
 		local lastSig = nil
 		local function clearRows()
@@ -3545,6 +3924,10 @@ do
 				list[#list + 1] = { info = info, name = info.tool.Name, idx = idx }
 			end
 			table.sort(list, function(a, b)
+				local pa, pb = ITEM_PRIORITY[a.name] or 999, ITEM_PRIORITY[b.name] or 999
+				if pa ~= pb then
+					return pa < pb
+				end
 				if a.name ~= b.name then
 					return a.name < b.name
 				end
@@ -3590,19 +3973,22 @@ do
 					BackgroundTransparency = 0.6,
 					BorderSizePixel = 0,
 				}, row)
-				newInst("Frame", {
+				local dot = newInst("Frame", {
 					Size = UDim2.fromOffset(6, 6),
-					Position = UDim2.new(0, 8, 0.5, -3),
+					Position = UDim2.new(0, 7, 0.5, -3),
 					BackgroundColor3 = color,
 					BorderSizePixel = 0,
 				}, row)
+				if name == "Cursed Technique Scroll" then
+					RAINBOW.dots[dot] = true
+				end
 				newInst("TextLabel", {
 					Size = UDim2.new(1, -66, 1, 0),
-					Position = UDim2.fromOffset(22, 0),
+					Position = UDim2.fromOffset(18, 0),
 					BackgroundTransparency = 1,
 					Text = name,
-					Font = Enum.Font.Gotham,
-					TextSize = 12,
+					Font = Enum.Font.GothamBold,
+					TextSize = 11,
 					TextXAlignment = Enum.TextXAlignment.Left,
 					TextTruncate = Enum.TextTruncate.AtEnd,
 					TextColor3 = th.text,
@@ -3615,15 +4001,13 @@ do
 					BorderSizePixel = 0,
 					Text = "TP",
 					Font = Enum.Font.GothamBold,
-					TextSize = 11,
-					TextColor3 = Color3.new(1, 1, 1),
+					TextSize = 10,
+					TextColor3 = th.text,
 					AutoButtonColor = true,
 				}, row)
-				-- Border mode: the default (Contextual) outlines the letters and tints "TP" with the item colour.
-				newInst("UIStroke", { Color = color, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, tp)
-				table.insert(ESP_WIN.conns, tp.MouseButton1Click:Connect(function()
-					onTp()
-				end))
+				newInst("UIStroke", { Color = th.accent, Thickness = 1 }, tp)
+				-- Not stored in ESP_WIN.conns: destroying the row disconnects it, so rebuilds do not pile up connections.
+				tp.MouseButton1Click:Connect(onTp)
 			end
 
 			local function teleportTo(cf)
@@ -3661,7 +4045,7 @@ do
 					BackgroundTransparency = 1,
 					Text = "No items found",
 					Font = Enum.Font.Gotham,
-					TextSize = 12,
+					TextSize = 11,
 					TextColor3 = th.muted,
 					LayoutOrder = 3,
 				}, scroll)
@@ -3677,43 +4061,188 @@ do
 		-- ---------------------------------------------------------------------------------------------------------
 		-- Settings page: one colour square; pressing it opens the palette, pressing the palette sets the theme.
 		-- ---------------------------------------------------------------------------------------------------------
-		local setPage = pages.Settings
-		local colorRow = newInst("Frame", {
-			Position = UDim2.fromOffset(4, 4),
-			Size = UDim2.new(1, -10, 0, 28),
-			BackgroundTransparency = 0.42,
-			BorderSizePixel = 0,
-		}, setPage)
-		T(colorRow, "BackgroundColor3", "row")
-		local colorLbl = newInst("TextLabel", {
-			Size = UDim2.new(1, -40, 1, 0),
-			Position = UDim2.fromOffset(8, 0),
+		local setPage = newInst("ScrollingFrame", {
+			Size = UDim2.fromScale(1, 1),
 			BackgroundTransparency = 1,
-			Text = "WINDOW COLOR",
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		}, pages.Settings)
+		T(setPage, "ScrollBarImageColor3", "accent")
+		newInst("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, setPage)
+		newInst("UIPadding", {
+			PaddingTop = UDim.new(0, 10),
+			PaddingBottom = UDim.new(0, 10),
+			PaddingLeft = UDim.new(0, 10),
+			PaddingRight = UDim.new(0, 10),
+		}, setPage)
+
+		local order = 0
+		local function place(class, props)
+			order += 1
+			props.LayoutOrder = order
+			props.BorderSizePixel = 0
+			return newInst(class, props, setPage)
+		end
+		local function section(text)
+			T(place("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 14),
+				BackgroundTransparency = 1,
+				Text = text,
+				Font = Enum.Font.GothamBold,
+				TextSize = 10,
+				TextXAlignment = Enum.TextXAlignment.Left,
+			}), "TextColor3", "muted")
+		end
+		local function settingRow(text, height)
+			local row = place("Frame", { Size = UDim2.new(1, 0, 0, height or 30), BackgroundTransparency = 0.42 })
+			T(row, "BackgroundColor3", "row")
+			T(newInst("UIStroke", { Thickness = 1 }, row), "Color", "sep")
+			T(newInst("TextLabel", {
+				Size = UDim2.new(1, -80, 0, 30),
+				Position = UDim2.fromOffset(8, 0),
+				BackgroundTransparency = 1,
+				Text = text,
+				Font = Enum.Font.Gotham,
+				TextSize = 11,
+				TextXAlignment = Enum.TextXAlignment.Left,
+			}, row), "TextColor3", "text")
+			return row
+		end
+		local function rowButton(row, width)
+			local b = newInst("TextButton", {
+				Size = UDim2.fromOffset(width, 20),
+				Position = UDim2.new(1, -width - 6, 0, 5),
+				BackgroundTransparency = 0.2,
+				BorderSizePixel = 0,
+				Font = Enum.Font.GothamBold,
+				TextSize = 11,
+				AutoButtonColor = false,
+			}, row)
+			T(b, "BackgroundColor3", "btn")
+			T(b, "TextColor3", "accent")
+			T(newInst("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, b), "Color", "accent")
+			return b
+		end
+		local function onOff(text, key)
+			local b = rowButton(settingRow(text), 52)
+			local function show()
+				b.Text = state[key] and "ON" or "OFF"
+				b.BackgroundTransparency = state[key] and 0.2 or 0.7
+			end
+			show()
+			shows[#shows + 1] = show
+			table.insert(ESP_WIN.conns, b.MouseButton1Click:Connect(function()
+				state[key] = not state[key]
+				show()
+			end))
+		end
+
+		section("HIDE KEYBIND")
+		local keyBtn = rowButton(settingRow("Toggle GUI"), 68)
+		local listening = false
+		local function showKey()
+			keyBtn.Text = listening and "..." or (state.espWinKey ~= "" and state.espWinKey or "None")
+		end
+		shows[#shows + 1] = showKey
+		showKey()
+		table.insert(ESP_WIN.conns, keyBtn.MouseButton1Click:Connect(function()
+			if not keyListening then
+				listening, keyListening = true, true
+				showKey()
+			end
+		end))
+		table.insert(ESP_WIN.conns, UserInputService.InputBegan:Connect(function(input)
+			if listening and input.UserInputType == Enum.UserInputType.Keyboard then
+				-- Escape keeps the old key, Backspace unbinds.
+				if input.KeyCode == Enum.KeyCode.Backspace then
+					state.espWinKey = ""
+				elseif input.KeyCode ~= Enum.KeyCode.Escape then
+					state.espWinKey = input.KeyCode.Name
+				end
+				listening, lastBindAt = false, os.clock()
+				keyListening = false
+				showKey()
+			end
+		end))
+		ESP_WIN.releaseKeyListen = function()
+			if listening then
+				listening, keyListening = false, false
+			end
+		end
+
+		section("BACKPACK ESP")
+		onOff("Show in backpacks", "espBackpack")
+
+		section("DETECTION SOUND")
+		onOff("Item sound", "espSound")
+		local volRow = settingRow("Volume", 46)
+		local volText = T(newInst("TextLabel", {
+			Size = UDim2.fromOffset(60, 30),
+			Position = UDim2.new(1, -68, 0, 0),
+			BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBold,
 			TextSize = 11,
-			TextXAlignment = Enum.TextXAlignment.Left,
-		}, colorRow)
-		T(colorLbl, "TextColor3", "text")
-		local swatch = newInst("TextButton", {
-			Size = UDim2.fromOffset(20, 20),
-			Position = UDim2.new(1, -26, 0.5, -10),
-			BorderSizePixel = 0,
+			TextXAlignment = Enum.TextXAlignment.Right,
+		}, volRow), "TextColor3", "accent")
+		local bar = newInst("TextButton", {
+			Size = UDim2.new(1, -16, 0, 14),
+			Position = UDim2.fromOffset(8, 28),
+			BackgroundTransparency = 1,
 			Text = "",
 			AutoButtonColor = false,
-		}, colorRow)
-		T(swatch, "BackgroundColor3", "accent")
-		newInst("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1 }, swatch)
+		}, volRow)
+		T(newInst("Frame", { Size = UDim2.new(1, 0, 0, 4), Position = UDim2.new(0, 0, 0.5, -2), BorderSizePixel = 0 }, bar),
+			"BackgroundColor3", "btn")
+		local fill = T(newInst("Frame", { Position = UDim2.new(0, 0, 0.5, -2), BorderSizePixel = 0 }, bar),
+			"BackgroundColor3", "accent")
+		local function showVolume()
+			local v = math.clamp(state.espSoundVolume, 0, 3)
+			volText.Text = string.format("%.1fx", v)
+			fill.Size = UDim2.new(v / 3, 0, 0, 4)
+		end
+		shows[#shows + 1] = showVolume
+		showVolume()
+		local sliding = false
+		local function slide(x)
+			if bar.AbsoluteSize.X > 0 then
+				local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+				state.espSoundVolume = math.floor(rel * 30 + 0.5) / 10
+				showVolume()
+			end
+		end
+		table.insert(ESP_WIN.conns, bar.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				sliding = true
+				slide(input.Position.X)
+			end
+		end))
+		table.insert(ESP_WIN.conns, UserInputService.InputChanged:Connect(function(input)
+			if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
+				slide(input.Position.X)
+			end
+		end))
+		table.insert(ESP_WIN.conns, UserInputService.InputEnded:Connect(function(input)
+			if sliding and input.UserInputType == Enum.UserInputType.MouseButton1 then
+				sliding = false
+				ESP_WIN.playDetectSound() -- preview at the chosen volume
+			end
+		end))
 
-		local palette = newInst("Frame", {
+		section("WINDOW")
+		local swatch = rowButton(settingRow("Window color"), 20)
+		swatch.Text = ""
+		swatch.BackgroundTransparency = 0
+		T(swatch, "BackgroundColor3", "accent")
+
+		local palette = place("Frame", {
 			Name = "Palette",
-			Position = UDim2.fromOffset((WIN_W - PAL_W) // 2, 40),
-			Size = UDim2.fromOffset(PAL_W, PAL_H),
-			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, PAL_H),
 			BackgroundColor3 = Color3.new(0, 0, 0),
 			Visible = false,
 			ClipsDescendants = true,
-		}, setPage)
+		})
 		T(newInst("UIStroke", { Thickness = 1 }, palette), "Color", "sep")
 		for r = 1, PAL_ROWS do
 			local y = (r - 0.5) / PAL_ROWS
@@ -3747,15 +4276,14 @@ do
 		newInst("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2 }, marker)
 		newInst("UICorner", { CornerRadius = UDim.new(1, 0) }, marker)
 
-		local hexLbl = newInst("TextLabel", {
-			Position = UDim2.fromOffset(15, 40 + PAL_H + 6),
-			Size = UDim2.fromOffset(PAL_W, 16),
+		local hexLbl = place("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 14),
 			BackgroundTransparency = 1,
 			Font = Enum.Font.Gotham,
 			TextSize = 11,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			Visible = false,
-		}, setPage)
+		})
 		T(hexLbl, "TextColor3", "muted")
 		local function updateHexLabel()
 			hexLbl.Text = "#" .. tostring(state.themeHex)
@@ -3801,6 +4329,9 @@ do
 		end))
 
 		ESP_WIN.onTheme = function()
+			for _, show in ipairs(shows) do
+				show()
+			end
 			selectTab(activeTab)
 			updateHexLabel()
 			refreshItems(true)
@@ -3838,8 +4369,60 @@ do
 
 		selectTab("Items")
 		refreshItems(true)
+
+		-- Items already in the map when the window opens are silent; anything that appears later plays the sound.
+		local known = {}
+		local function detect(silent)
+			local now, found = {}, false
+			for _, info in ipairs(getSpawnedItems()) do
+				now[info.tool] = true
+				found = found or not known[info.tool]
+			end
+			known = now
+			if found and not silent and state.espSound and gui.Enabled then
+				ESP_WIN.playDetectSound()
+			end
+		end
+		detect(true)
+
+		-- Spawns and pickups update the list at once instead of on the next timer tick.
+		local queued = false
+		local function changed()
+			if queued then
+				return
+			end
+			queued = true
+			task.defer(function()
+				queued = false
+				if ESP_WIN.token == myToken then
+					detect(false)
+					refreshItems(false)
+				end
+			end)
+		end
+		local function watch(container)
+			table.insert(ESP_WIN.conns, container.ChildAdded:Connect(function(child)
+				if child:IsA("Tool") then
+					-- The Handle can replicate after the Tool.
+					child.ChildAdded:Once(changed)
+					changed()
+				end
+			end))
+			table.insert(ESP_WIN.conns, container.ChildRemoved:Connect(function(child)
+				if child:IsA("Tool") then
+					changed()
+				end
+			end))
+		end
+		watch(workspace)
+		local visuals = workspace:FindFirstChild("Visuals")
+		if visuals then
+			watch(visuals)
+		end
+
 		task.spawn(function()
 			while ESP_WIN.token == myToken and gui.Parent do
+				pcall(detect, false)
 				if not minimized and activeTab == "Items" then
 					pcall(refreshItems, false)
 				end
@@ -3857,6 +4440,11 @@ do
 	end
 
 	HOOK_UNDO[#HOOK_UNDO + 1] = ESP_WIN.destroy
+	KEY_ACTIONS.espWinKey = function()
+		if ESP_WIN.gui then
+			ESP_WIN.gui.Enabled = not ESP_WIN.gui.Enabled
+		end
+	end
 end
 
 -- =====================================================================================================================
@@ -4354,6 +4942,10 @@ ItemTab:CreateButton({
 	Name = "ESP window",
 	Callback = function()
 		ESP_WIN.toggle()
+		local itemToggle = CFG_MGR.bindings.itemEspEnabled
+		if ESP_WIN.gui and not state.itemEspEnabled and itemToggle then
+			itemToggle.obj:Set(true)
+		end
 	end,
 })
 
@@ -6352,12 +6944,16 @@ end
 		return built
 	end
 
+	local EMBEDDED_LOOK = [=[{"stand":{"i":1,"p":{"PrimaryPart":["ref",20]},"c":"Model","ch":[{"i":2,"p":[],"c":"AnimationController","ch":[{"i":3,"p":[],"c":"Animator","ch":[],"n":"Animator"}],"n":"Humanoid"},{"i":4,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",380.7577209472656,10.748434066772461,389.4159851074219,-0.7905979752540588,0.45416104793548586,-0.41072240471839907,0.11177178472280503,0.7665113806724548,0.6324297785758972,0.6020483374595642,0.45409059524536135,-0.656764805316925],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",2.0012664794921877,1.0006332397460938,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":5,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974110709","CFrame":["cf",380.7987060546875,11.857461929321289,389.2725524902344,0.7905979752540588,0.45416104793548586,0.41072240471839907,-0.11177178472280503,0.7665113806724548,-0.6324297785758972,-0.6020483374595642,0.45409059524536135,0.656764805316925],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",2.063034772872925,2.5837364196777345,2.9611237049102785]},"c":"MeshPart","ch":[{"i":6,"p":{"C1":["cf",0.005205271299928427,0.8035671710968018,0.7787474989891052,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",4],"Part0":["ref",5]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974110567","n":"Meshes/sprefaite_HAIR.001"},{"i":7,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9981308988","CFrame":["cf",381.1717834472656,10.564366340637207,389.9935302734375,0.7905979752540588,0.45416104793548586,0.41072240471839907,-0.11177178472280503,0.7665113806724548,-0.6324297785758972,-0.6020483374595642,0.45409059524536135,0.656764805316925],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.1438121348619461,0.2043965756893158,0.056778497993946078]},"c":"MeshPart","ch":[{"i":8,"p":{"C1":["cf",-0.0002154384710593149,0.30920806527137759,-0.6657743453979492,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",4],"Part0":["ref",7]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974111817","n":"Meshes/sprefaite_Circle.007"},{"i":9,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974111586","CFrame":["cf",381.06744384765627,10.717934608459473,389.8280029296875,0.7905979752540588,0.45416104793548586,0.41072240471839907,-0.11177178472280503,0.7665113806724548,-0.6324297785758972,-0.6020483374595642,0.45409059524536135,0.656764805316925],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.3590867519378663,0.27960285544395449,0.48057374358177187]},"c":"MeshPart","ch":[{"i":10,"p":{"C1":["cf",-0.0002154384710593149,0.30437174439430239,-0.4170888662338257,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",4],"Part0":["ref",9]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974111396","n":"Meshes/sprefaite_Plane.023"},{"i":11,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974104947","CFrame":["cf",380.79827880859377,10.77570915222168,389.4638366699219,0.7905979752540588,0.45416104793548586,0.41072240471839907,-0.11177178472280503,0.7665113806724548,-0.6324297785758972,-0.6020483374595642,0.45409059524536135,0.656764805316925],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.3116827011108399,0.41824668645858767,0.4182468056678772]},"c":"MeshPart","ch":[{"i":12,"p":{"C1":["cf",-0.0002154384710593149,0.06105031073093414,-0.030828548595309259,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",4],"Part0":["ref",11]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974104758","n":"Meshes/sprefaite_Circle.002"},{"i":13,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974111123","CFrame":["cf",381.1473388671875,10.601997375488282,389.9544372558594,0.7905979752540588,0.45416104793548586,0.41072240471839907,-0.11177178472280503,0.7665113806724548,-0.6324297785758972,-0.6020483374595642,0.45409059524536135,0.656764805316925],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.21065329015254975,0.2993960976600647,0.08681568503379822]},"c":"MeshPart","ch":[{"i":14,"p":{"C1":["cf",-0.0002154384710593149,0.30920806527137759,-0.6062715649604797,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",4],"Part0":["ref",13]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974110991","n":"Meshes/sprefaite_Circle.044"},{"i":15,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9981486940","CFrame":["cf",380.7685241699219,10.729065895080567,389.43341064453127,0.7905979752540588,0.45416104793548586,0.41072240471839907,-0.11177178472280503,0.7665113806724548,-0.6324297785758972,-0.6020483374595642,0.45409059524536135,0.656764805316925],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.20729660987854,1.2121686935424805,1.200903058052063]},"c":"MeshPart","ch":[{"i":16,"p":{"C1":["cf",-0.0002154384710593149,-0.002025382127612829,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",4],"Part0":["ref",15]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974112102","n":"Meshes/sprefaite_Circle.001"},{"i":17,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":18,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":19,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"n":"Head"},{"i":20,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",379.9189147949219,9.369697570800782,388.6488342285156,0.498088538646698,-2.0561287783493755e-8,-0.8671262264251709,1.3632466711044345e-8,1,-1.5881324699762446e-8,0.8671262264251709,-3.9107646010450029e-9,0.498088538646698],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",2.0012664794921877,2.0012664794921877,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":21,"p":{"C1":["cf",0,0,0,-1,0,0,0,0,1,0,1,-0],"C0":["cf",0,0,0,-1,0,0,0,0,1,0,1,-0],"Part1":["ref",110],"Part0":["ref",20]},"c":"Motor6D","ch":[],"n":"Root Hip"},{"i":22,"p":{"CFrame":["cf",0,0,0,1,0,0,0,1,0,0,0,1]},"c":"Attachment","ch":[],"n":"RootAttachment"},{"i":23,"p":{"C1":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"C0":["cf",-1.5,-1,-1.5,1,0,0,0,1,0,0,0,1],"Part1":["ext","HumanoidRootPart"],"Part0":["ref",20]},"c":"Motor6D","a":{"Speed":10,"Offset":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Aggression":0.04},"t":["StandJoint"],"ch":[],"n":"Mover"}],"n":"HumanoidRootPart"},{"i":24,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",381.249267578125,9.23958683013916,388.6964111328125,-0.42602983117103579,-0.7310171127319336,-0.5330227017402649,0.8481176495552063,-0.1176014095544815,-0.5165913701057434,0.3149528503417969,-0.6721493005752564,0.6700902581214905],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",1.0006332397460938,2.0012664794921877,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":25,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974118753","CFrame":["cf",382.22198486328127,8.793304443359375,389.0855407714844,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.031835343688726428,0.18405809998512269,0.20117947459220887]},"c":"MeshPart","ch":[{"i":26,"p":{"C1":["cf",-0.67034912109375,-0.9201400279998779,-0.02718353271484375,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",25]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974118508","n":"Meshes/sprefaite_Sphere.001"},{"i":27,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974119136","CFrame":["cf",381.57366943359377,8.740837097167969,388.5279846191406,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.06093401089310646,0.4162466824054718,0.42695116996765139]},"c":"MeshPart","ch":[{"i":28,"p":{"C1":["cf",-0.6142425537109375,-0.06527459621429444,-0.02811431884765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",27]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974119034","n":"Meshes/sprefaite_Circle.011"},{"i":29,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974119409","CFrame":["cf",381.60321044921877,8.68198013305664,388.5061340332031,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.13390713930130006,0.3255574107170105,0.3339296579360962]},"c":"MeshPart","ch":[{"i":30,"p":{"C1":["cf",-0.6836395263671875,-0.06527459621429444,-0.02811431884765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",29]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974119324","n":"Meshes/sprefaite_Circle.012"},{"i":31,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"","CFrame":["cf",380.56402587890627,9.063570022583008,387.9254150390625,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.9725490212440491,0.9725490212440491,0.9725490212440491],"Anchored":false,"Massless":true,"Material":["en","Material","SmoothPlastic"],"CastShadow":true,"Size":["v3",1.0775460004806519,0.37479275465011599,1.0630930662155152]},"c":"MeshPart","ch":[{"i":32,"p":{"C1":["cf",-0.1001739501953125,1.0398521423339844,-0.060455322265625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",31]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974120089","n":"Meshes/sprefaite_Cube.018"},{"i":33,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974118183","CFrame":["cf",381.8609619140625,9.285360336303711,389.17633056640627,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.2003822326660157,0.11263974010944367,1.2782950401306153]},"c":"MeshPart","ch":[{"i":34,"p":{"C1":["cf",-0.0706329345703125,-0.7751202583312988,-0.02811431884765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",33]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974118039","n":"Meshes/sprefaite_Cube.016"},{"i":35,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974119845","CFrame":["cf",380.62603759765627,9.132490158081055,388.0319519042969,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.5449857711791993,0.631517767906189,1.3380186557769776]},"c":"MeshPart","ch":[{"i":36,"p":{"C1":["cf",-0.0345916748046875,0.9148099422454834,-0.05773162841796875,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",35]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974119614","n":"Meshes/sprefaite_Cube.017"},{"i":37,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974117781","CFrame":["cf",381.7751770019531,9.266230583190918,389.09332275390627,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.2361522912979127,0.7209040522575378,1.317336082458496]},"c":"MeshPart","ch":[{"i":38,"p":{"C1":["cf",-0.076446533203125,-0.6543792486190796,-0.02811431884765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",37]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974117626","n":"Meshes/sprefaite_Cube.015"},{"i":39,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974117439","CFrame":["cf",381.30743408203127,9.26771354675293,388.722412109375,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.27943754196167,0.3834618628025055,1.1665505170822144]},"c":"MeshPart","ch":[{"i":40,"p":{"C1":["cf",0.00726318359375,-0.06328964233398438,-0.02811431884765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",39]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974117257","n":"Meshes/sprefaite_Cube.014"},{"i":41,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974117000","CFrame":["cf",381.2413635253906,9.25939655303955,388.6634521484375,0.42602983117103579,-0.7310171127319336,0.5330227017402649,-0.8481176495552063,-0.1176014095544815,0.5165913701057434,-0.3149528503417969,-0.6721493005752564,-0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.2701756954193116,2.0272233486175539,1.1218035221099854]},"c":"MeshPart","ch":[{"i":42,"p":{"C1":["cf",0.0097808837890625,0.025592327117919923,-0.02811431884765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",24],"Part0":["ref",41]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974116830","n":"Meshes/sprefaite_Cube.013"},{"i":43,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974113876","CFrame":["cf",380.9035339355469,9.352021217346192,388.46539306640627,-0.42602983117103579,-0.7310171127319336,-0.5330227017402649,0.8481176495552063,-0.1176014095544815,-0.5165913701057434,0.3149528503417969,-0.6721493005752564,0.6700902581214905],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.6264445781707764,0.7896834015846252,1.1498435735702515]},"c":"MeshPart","ch":[{"i":44,"p":{"C1":["cf",0.169891357421875,0.39480453729629519,-0.02860260009765625,0,0,-1,0,1,0,1,0,0],"C0":["cf",0,0,0,0,0,-1,0,1,0,1,0,0],"Part1":["ref",24],"Part0":["ref",43]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974113710","n":"Meshes/sprefaite_Cube.009"},{"i":45,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":46,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":47,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"n":"Left Arm"},{"i":48,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",380.9571228027344,8.235390663146973,389.3579406738281,-0.8890095353126526,0.27674251794815066,-0.36479586362838747,0.10833550244569779,0.9011958837509155,0.41965389251708987,0.4448885917663574,0.3335559368133545,-0.8311527967453003],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",1.0006332397460938,2.0012664794921877,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":49,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974114673","CFrame":["cf",380.9707946777344,8.260581970214844,389.407958984375,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.062682032585144,2.041604995727539,1.1566929817199708]},"c":"MeshPart","ch":[{"i":50,"p":{"C1":["cf",0.012822064571082592,0.04316859319806099,-0.03598517179489136,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",49]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974114470","n":"Meshes/sprefaite_BSurfaceMesh.003"},{"i":51,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974114990","CFrame":["cf",380.992431640625,8.278158187866211,389.4205322265625,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.1708482503890992,0.38310402631759646,1.2818973064422608]},"c":"MeshPart","ch":[{"i":52,"p":{"C1":["cf",0.0010980413062497974,0.06919461488723755,-0.0469655767083168,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",51]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974114893","n":"Meshes/sprefaite_Cube.010"},{"i":53,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974115255","CFrame":["cf",380.812255859375,7.6233110427856449,389.23126220703127,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.3628590106964112,0.9074638485908508,1.533121943473816]},"c":"MeshPart","ch":[{"i":54,"p":{"C1":["cf",0.006122622173279524,-0.6339554190635681,-0.09871252626180649,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",53]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974115144","n":"Meshes/sprefaite_Cube.011"},{"i":55,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974115958","CFrame":["cf",381.2189025878906,8.015697479248047,389.9370422363281,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.4285241663455963,0.4177802503108978,0.06115831062197685]},"c":"MeshPart","ch":[{"i":56,"p":{"C1":["cf",0.0010980413062497974,0.06762270629405976,-0.6690128445625305,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",55]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974115821","n":"Meshes/sprefaite_Circle.010"},{"i":57,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974115581","CFrame":["cf",381.24432373046877,7.986474514007568,389.9949035644531,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.33515995740890505,0.3267568051815033,0.13440042734146119]},"c":"MeshPart","ch":[{"i":58,"p":{"C1":["cf",0.0010980413062497974,0.06762270629405976,-0.7386481165885925,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",57]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974115407","n":"Meshes/sprefaite_Circle.009"},{"i":59,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974116625","CFrame":["cf",381.0130310058594,7.450435161590576,389.6830139160156,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.09113144874572754,0.5048202276229858,0.16099177300930024]},"c":"MeshPart","ch":[{"i":60,"p":{"C1":["cf",0.009875422343611718,-0.5834894180297852,-0.6200040578842163,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",59]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974116526","n":"Meshes/sprefaite_Cube.012"},{"i":61,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974116339","CFrame":["cf",381.2568054199219,8.426526069641114,389.65863037109377,0.8890095353126526,0.27674251794815066,0.36479586362838747,-0.10833550244569779,0.9011958837509155,-0.41965389251708987,-0.4448885917663574,0.3335559368133545,0.8311527967453003],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.8049375414848328,1.3090784549713135,0.6128686666488648]},"c":"MeshPart","ch":[{"i":62,"p":{"C1":["cf",-0.11194460093975067,0.35548117756843569,-0.2790275514125824,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",48],"Part0":["ref",61]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974116195","n":"Meshes/sprefaite_Plane.002"},{"i":63,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":64,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":65,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"n":"Left Leg"},{"i":66,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",379.25701904296877,9.410844802856446,388.9378356933594,0.3755975365638733,0.6574162244796753,0.6532461643218994,-0.8873201012611389,0.45857757329940798,0.048678237944841388,-0.2675621807575226,-0.5979219079017639,0.7555792927742004],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",1.0006332397460938,2.0012664794921877,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":67,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974108291","CFrame":["cf",379.42626953125,8.83487606048584,388.7913818359375,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.060933761298656467,0.4162467122077942,0.42695116996765139]},"c":"MeshPart","ch":[{"i":68,"p":{"C1":["cf",0.6138327717781067,-0.06527421623468399,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",67]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974108189","n":"Meshes/sprefaite_Circle.003"},{"i":69,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974108807","CFrame":["cf",379.45233154296877,8.773321151733399,388.7727966308594,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.1339069902896881,0.3255574107170105,0.3339296579360962]},"c":"MeshPart","ch":[{"i":70,"p":{"C1":["cf",0.6832039952278137,-0.06527421623468399,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",69]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974108579","n":"Meshes/sprefaite_Circle.004"},{"i":71,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"","CFrame":["cf",379.95660400390627,9.797588348388672,388.2645263671875,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.9725490212440491,0.9725490212440491,0.9725490212440491],"Anchored":false,"Massless":true,"Material":["en","Material","SmoothPlastic"],"CastShadow":true,"Size":["v3",1.0775458812713624,0.3747928738594055,1.0630930662155152]},"c":"MeshPart","ch":[{"i":72,"p":{"C1":["cf",0.09974800795316696,1.0398523807525635,-0.03289953991770744,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",71]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974107643","n":"Meshes/sprefaite_Cube.004"},{"i":73,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974106166","CFrame":["cf",379.8480224609375,9.798263549804688,388.3547668457031,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.5449861288070679,0.631517767906189,1.3380184173583985]},"c":"MeshPart","ch":[{"i":74,"p":{"C1":["cf",0.03421302139759064,0.9148097038269043,-0.03562379628419876,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",73]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974105898","n":"Meshes/sprefaite_Cube.001"},{"i":75,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974112471","CFrame":["cf",378.8859558105469,8.393129348754883,389.2882080078125,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.031835343688726428,0.18405809998512269,0.20117947459220887]},"c":"MeshPart","ch":[{"i":76,"p":{"C1":["cf",0.6699232459068298,-0.920139491558075,-0.027186941355466844,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",75]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974112326","n":"Meshes/sprefaite_Sphere.003"},{"i":77,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974106814","CFrame":["cf",378.8370056152344,9.041942596435547,389.2875061035156,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.236152172088623,0.7209040522575378,1.317336082458496]},"c":"MeshPart","ch":[{"i":78,"p":{"C1":["cf",0.07601502537727356,-0.6543785929679871,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",77]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974106698","n":"Meshes/sprefaite_Cube"},{"i":79,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974107180","CFrame":["cf",378.75543212890627,8.991722106933594,389.36126708984377,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.2003823518753052,0.11263974010944367,1.2782950401306153]},"c":"MeshPart","ch":[{"i":80,"p":{"C1":["cf",0.07021208852529526,-0.7751197218894959,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",79]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974107047","n":"Meshes/sprefaite_Cube.002"},{"i":81,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974104072","CFrame":["cf",379.25164794921877,9.430257797241211,388.90399169921877,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.2701756954193116,2.0272233486175539,1.1218035221099854]},"c":"MeshPart","ch":[{"i":82,"p":{"C1":["cf",-0.010195104405283928,0.025593090802431108,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",81]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974103933","n":"Meshes/sprefaite_Cube.006"},{"i":83,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974107496","CFrame":["cf",379.19415283203127,9.387253761291504,388.95648193359377,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.27943754196167,0.3834618628025055,1.1665501594543458]},"c":"MeshPart","ch":[{"i":84,"p":{"C1":["cf",-0.007665439508855343,-0.0632893368601799,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",83]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974107351","n":"Meshes/sprefaite_Cube.003"},{"i":85,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974113876","CFrame":["cf",379.4339599609375,9.742024421691895,388.7262878417969,-0.3755975365638733,0.6574162244796753,-0.6532461643218994,0.8873201012611389,0.45857757329940798,-0.048678237944841388,0.2675621807575226,-0.5979219079017639,-0.7555792927742004],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.6264445781707764,0.7896834015846252,1.1498435735702515]},"c":"MeshPart","ch":[{"i":86,"p":{"C1":["cf",-0.17080794274806977,0.39467209577560427,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",66],"Part0":["ref",85]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974113710","n":"Meshes/sprefaite_Cube.009"},{"i":87,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"","CFrame":["cf",378.53228759765627,8.533432960510254,389.16351318359377,-0.6532461643218994,-0.6574162244796753,-0.3755975365638733,-0.048678237944841388,-0.45857757329940798,0.8873201012611389,-0.7555792927742004,0.5979219079017639,0.2675621807575226],"Transparency":1,"Color":["c3",0.6941176652908325,0.6549019813537598,1],"Anchored":false,"Massless":true,"Material":["en","Material","SmoothPlastic"],"CastShadow":true,"Size":["v3",0.44859907031059267,0.24113258719444276,0.21108780801296235]},"c":"MeshPart","a":{"Invisible":true},"ch":[{"i":88,"p":{"C1":["cf",0.44595763087272646,-1.0137462615966797,-0.3456049859523773,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,0,0,1,0,-1,0,1,0,-0],"Part1":["ref",66],"Part0":["ref",87]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://10041737648","n":"Finger"},{"i":89,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":90,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":91,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"n":"Right Arm"},{"i":92,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",379.4828796386719,7.721047401428223,389.2724304199219,-0.7839788794517517,0.18667657673358918,0.5920551419258118,0.17922349274158479,0.9811669588088989,-0.07204314321279526,-0.5943538546562195,0.04962988197803497,-0.8026710152626038],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",1.0006332397460938,2.0012664794921877,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":93,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974110257","CFrame":["cf",379.01495361328127,7.1913652420043949,389.74725341796877,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.09113148599863053,0.5048202276229858,0.16099177300930024]},"c":"MeshPart","ch":[{"i":94,"p":{"C1":["cf",-0.010306296870112419,-0.5834897756576538,-0.6199901700019836,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",93]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974110095","n":"Meshes/sprefaite_Cube.008"},{"i":95,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974108027","CFrame":["cf",379.31121826171877,7.104969024658203,389.3240966796875,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.3628588914871216,0.9074638485908508,1.533121943473816]},"c":"MeshPart","ch":[{"i":96,"p":{"C1":["cf",-0.006546549033373594,-0.633955717086792,-0.09871252626180649,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",95]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974107849","n":"Meshes/sprefaite_Cube.005"},{"i":97,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974109543","CFrame":["cf",379.1006164550781,7.8353190422058109,389.8136901855469,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.4285241365432739,0.4177802503108978,0.06115831062197685]},"c":"MeshPart","ch":[{"i":98,"p":{"C1":["cf",-0.001528918044641614,0.0676225945353508,-0.6689988970756531,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",97]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974109422","n":"Meshes/sprefaite_Circle.005"},{"i":99,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974109820","CFrame":["cf",379.05938720703127,7.840335845947266,389.86956787109377,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.33515992760658266,0.3267568051815033,0.13440042734146119]},"c":"MeshPart","ch":[{"i":100,"p":{"C1":["cf",-0.001528918044641614,0.0676225945353508,-0.7386342287063599,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",99]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974109681","n":"Meshes/sprefaite_Circle.006"},{"i":101,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974109226","CFrame":["cf",379.4692077636719,7.792047500610352,389.314453125,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.1708481311798096,0.38310402631759646,1.2818973064422608]},"c":"MeshPart","ch":[{"i":102,"p":{"C1":["cf",-0.001528918044641614,0.06919461488723755,-0.04695168510079384,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",101]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974109058","n":"Meshes/sprefaite_Cube.007"},{"i":103,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974104581","CFrame":["cf",379.48004150390627,7.763620376586914,389.3113098144531,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.062682032585144,2.04160475730896,1.1566931009292603]},"c":"MeshPart","ch":[{"i":104,"p":{"C1":["cf",-0.013252940028905869,0.0431697852909565,-0.035971272736787799,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",103]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974104424","n":"Meshes/sprefaite_BSurfaceMesh.002"},{"i":105,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974114209","CFrame":["cf",379.296630859375,8.109920501708985,389.44775390625,0.7839788794517517,0.18667657673358918,-0.5920551419258118,-0.17922349274158479,0.9811669588088989,0.07204314321279526,0.5943538546562195,0.04962988197803497,0.8026710152626038],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.8049375414848328,1.3090784549713135,0.61286860704422]},"c":"MeshPart","ch":[{"i":106,"p":{"C1":["cf",0.11151371896266937,0.3554813265800476,-0.27901363372802737,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",92],"Part0":["ref",105]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974114115","n":"Meshes/sprefaite_Plane.001"},{"i":107,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":108,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":109,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"n":"Right Leg"},{"i":110,"p":{"Reflectance":0,"CanCollide":false,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"CFrame":["cf",380.3428649902344,9.38242244720459,389.161865234375,-0.9553866386413574,0.18752752244472505,-0.22818873822689057,0.17596572637557984,0.9818907976150513,0.07018880546092987,0.2372187227010727,0.02690405398607254,-0.9710838198661804],"Transparency":1,"CastShadow":true,"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"Shape":["en","PartType","Block"],"Size":["v3",2.0012664794921877,2.0012664794921877,1.0006332397460938]},"c":"Part","a":{"Invisible":true},"ch":[{"i":111,"p":{"C1":["cf",-0.5003166794776917,1.0006333589553834,0,0,0,-1,0,1,0,1,0,0],"C0":["cf",-1.0006333589553834,-1.0006333589553834,0,0,0,-1,0,1,0,1,0,0],"Part1":["ref",48],"Part0":["ref",110]},"c":"Motor6D","ch":[],"n":"Left Hip"},{"i":112,"p":{"C1":["cf",0.5003166794776917,1.0006333589553834,0,0,0,1,0,1,-0,-1,0,0],"C0":["cf",1.0006333589553834,-1.0006333589553834,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",92],"Part0":["ref",110]},"c":"Motor6D","ch":[],"n":"Right Hip"},{"i":113,"p":{"C1":["cf",0.5003166794776917,0.5003166794776917,0,0,0,-1,0,1,0,1,0,0],"C0":["cf",-1.0006333589553834,0.5003166794776917,0,0,0,-1,0,1,0,1,0,0],"Part1":["ref",24],"Part0":["ref",110]},"c":"Motor6D","ch":[],"n":"Left Shoulder"},{"i":114,"p":{"C1":["cf",-0.5003166794776917,0.5003166794776917,0,0,0,1,0,1,-0,-1,0,0],"C0":["cf",1.0006333589553834,0.5003166794776917,0,0,0,1,0,1,-0,-1,0,0],"Part1":["ref",66],"Part0":["ref",110]},"c":"Motor6D","ch":[],"n":"Right Shoulder"},{"i":115,"p":{"C1":["cf",0,-0.5003166794776917,0,-1,0,0,0,0,1,0,1,-0],"C0":["cf",0,1.0006333589553834,0,-1,0,0,0,0,1,0,1,-0],"Part1":["ref",4],"Part0":["ref",110]},"c":"Motor6D","ch":[],"n":"Neck"},{"i":116,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974112985","CFrame":["cf",380.16876220703127,8.434101104736329,389.1632080078125,0.9553866386413574,0.18752752244472505,0.22818873822689057,-0.17596572637557984,0.9818907976150513,-0.07018880546092987,-0.2372187227010727,0.02690405398607254,0.9710838198661804],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.8317626714706421,0.19469521939754487,1.4506754875183106]},"c":"MeshPart","ch":[{"i":117,"p":{"C1":["cf",-0.0002154384710593149,-0.9637622833251953,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",110],"Part0":["ref",116]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974112756","n":"Meshes/sprefaite_Circle.008"},{"i":118,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974106550","CFrame":["cf",380.1908874511719,8.550040245056153,389.1663818359375,0.9553866386413574,0.18752752244472505,0.22818873822689057,-0.17596572637557984,0.9818907976150513,-0.07018880546092987,-0.2372187227010727,0.02690405398607254,0.9710838198661804],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",2.1166772842407228,0.4099678695201874,1.3762191534042359]},"c":"MeshPart","ch":[{"i":119,"p":{"C1":["cf",-0.0002154384710593149,-0.8456846475601196,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",110],"Part0":["ref",118]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974106456","n":"Meshes/sprefaite_BezierCurve"},{"i":120,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974113425","CFrame":["cf",380.09490966796877,8.03727912902832,389.1518859863281,0.9553866386413574,0.18752752244472505,0.22818873822689057,-0.17596572637557984,0.9818907976150513,-0.07018880546092987,-0.2372187227010727,0.02690405398607254,0.9710838198661804],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",0.9220114946365356,1.0041764974594117,1.7990350723266602]},"c":"MeshPart","ch":[{"i":121,"p":{"C1":["cf",-0.002168283797800541,-1.3675520420074463,-0.02813209407031536,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",110],"Part0":["ref",120]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974113206","n":"Meshes/sprefaite_Plane.022"},{"i":122,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974105365","CFrame":["cf",380.3602294921875,9.344965934753418,389.25872802734377,0.9553866386413574,0.18752752244472505,0.22818873822689057,-0.17596572637557984,0.9818907976150513,-0.07018880546092987,-0.2372187227010727,0.02690405398607254,0.9710838198661804],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.9165568351745606,2.0698204040527345,1.364278793334961]},"c":"MeshPart","ch":[{"i":123,"p":{"C1":["cf",-0.0002154384710593149,-0.03091433458030224,-0.10064451396465302,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",110],"Part0":["ref",122]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974105211","n":"Meshes/sprefaite_Plane"},{"i":124,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974103508","CFrame":["cf",380.3541564941406,9.37905502319336,389.20892333984377,0.9553866386413574,0.18752752244472505,0.22818873822689057,-0.17596572637557984,0.9818907976150513,-0.07018880546092987,-0.2372187227010727,0.02690405398607254,0.9710838198661804],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",2.043412685394287,2.0656418800354006,1.4497272968292237]},"c":"MeshPart","ch":[{"i":125,"p":{"C1":["cf",-0.0002154384710593149,0.00007774896948831156,-0.048522304743528369,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",110],"Part0":["ref",124]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974103200","n":"Meshes/sprefaite_BSurfaceMesh.001"},{"i":126,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://9974105642","CFrame":["cf",380.5652160644531,10.343401908874512,389.2604064941406,0.9553866386413574,0.18752752244472505,0.22818873822689057,-0.17596572637557984,0.9818907976150513,-0.07018880546092987,-0.2372187227010727,0.02690405398607254,0.9710838198661804],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.616275429725647,0.7103404402732849,1.4752646684646607]},"c":"MeshPart","ch":[{"i":127,"p":{"C1":["cf",-0.019938480108976365,0.9879225492477417,-0.07898947596549988,-1,0,0,0,1,0,0,0,-1],"C0":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",110],"Part0":["ref",126]},"c":"ManualWeld","ch":[],"n":"Weld"}],"mesh":"rbxassetid://9974105495","n":"Meshes/sprefaite_Circle"},{"i":128,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":129,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":130,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"n":"Torso"}],"n":"Stand"},"auras":[{"part":"Head","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"}},{"part":"Head","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"}},{"part":"Head","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}},{"part":"Torso","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"}},{"part":"Torso","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"}},{"part":"Torso","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}},{"part":"Left Arm","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"}},{"part":"Left Arm","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"}},{"part":"Left Arm","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}},{"part":"Right Arm","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"}},{"part":"Right Arm","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"}},{"part":"Right Arm","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}},{"part":"Left Leg","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"}},{"part":"Left Leg","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"}},{"part":"Left Leg","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}},{"part":"Right Leg","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"}},{"part":"Right Leg","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"}},{"part":"Right Leg","tree":{"i":1,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}}],"parts":[{"i":1,"p":{"LeftLegColor3":["c3",0.4313725531101227,0.6000000238418579,0.7921568751335144],"LeftArmColor3":["c3",0.8980392217636108,0.8941176533699036,0.8745098114013672],"RightLegColor3":["c3",0.4313725531101227,0.6000000238418579,0.7921568751335144],"RightArmColor3":["c3",0.8980392217636108,0.8941176533699036,0.8745098114013672],"HeadColor3":["c3",0.8980392217636108,0.8941176533699036,0.8745098114013672],"TorsoColor3":["c3",0.10588235408067703,0.16470588743686677,0.2078431397676468]},"c":"BodyColors","ch":[],"n":"Body Colors"},{"i":1,"p":{"OverlayTextureId":0,"MeshId":81487710,"BaseTextureId":0,"BodyPart":["en","BodyPart","RightLeg"]},"c":"CharacterMesh","ch":[],"n":"CharacterMesh"},{"i":1,"p":{"OverlayTextureId":0,"MeshId":81487640,"BaseTextureId":0,"BodyPart":["en","BodyPart","LeftLeg"]},"c":"CharacterMesh","ch":[],"n":"CharacterMesh"},{"i":1,"p":{"OverlayTextureId":0,"MeshId":82907945,"BaseTextureId":0,"BodyPart":["en","BodyPart","Torso"]},"c":"CharacterMesh","ch":[],"n":"CharacterMesh"},{"i":1,"p":{"OverlayTextureId":0,"MeshId":82907977,"BaseTextureId":0,"BodyPart":["en","BodyPart","LeftArm"]},"c":"CharacterMesh","ch":[],"n":"CharacterMesh"},{"i":1,"p":{"Color3":["c3",1,1,1],"ShirtTemplate":"http://www.roblox.com/asset/?id=144076357"},"c":"Shirt","ch":[],"n":"Shirt"},{"i":1,"p":{"OverlayTextureId":0,"MeshId":82908019,"BaseTextureId":0,"BodyPart":["en","BodyPart","RightArm"]},"c":"CharacterMesh","ch":[],"n":"CharacterMesh"},{"i":1,"p":{"Color3":["c3",1,1,1],"PantsTemplate":"http://www.roblox.com/asset/?id=144076759"},"c":"Pants","ch":[],"n":"Pants"},{"i":1,"p":{"AttachmentPoint":["cf",0,0.25,0.25,1,0,0,0,1,0,0,0,1]},"c":"Accessory","ch":[{"i":2,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://6858317867","CFrame":["cf",380.6665954589844,9.883498191833496,386.333251953125,0.40843987464904787,0.14786311984062196,-0.9007293581962586,0.12970541417598725,0.9673768877983093,0.21761950850486756,0.9035227298736572,-0.2057139277458191,0.37593668699264529],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","Plastic"],"CastShadow":true,"Size":["v3",1.7598299980163575,1.324947714805603,1.9481749534606934]},"c":"MeshPart","a":{"RBXRefinementScale":["v3",1,1,1]},"ch":[{"i":3,"p":{"CFrame":["cf",8.657480066176504e-9,0.34999990463256838,0.2497277557849884,1,0,0,0,1,0,0,0,1]},"c":"Attachment","ch":[{"i":4,"p":{"Value":["v3",8.657480066176504e-9,0.34999990463256838,0.2497277557849884]},"c":"Vector3Value","ch":[],"n":"OriginalPosition"}],"n":"HairAttachment"},{"i":5,"p":{"Value":["v3",1.7598299980163575,1.324947714805603,1.9481749534606934]},"c":"Vector3Value","ch":[],"n":"OriginalSize"},{"i":6,"p":{"C1":["cf",0,0.6000000238418579,0,1,0,0,0,1,0,0,0,1],"C0":["cf",8.657480066176504e-9,0.34999990463256838,0.2497277557849884,1,0,0,0,1,0,0,0,1],"Part1":["ext","Head"],"Part0":["ref",2]},"c":"Weld","ch":[],"n":"AccessoryWeld"}],"mesh":"http://www.roblox.com/asset/?id=83293901","n":"Handle"}],"n":"Pal Hair"},{"i":1,"p":{"Reflectance":0,"CanCollide":false,"TextureID":"rbxassetid://3847981575","CFrame":["cf",380.42828369140627,9.85030460357666,386.4457702636719,0.40843987464904787,0.14786311984062196,-0.9007293581962586,0.12970541417598725,0.9673768877983093,0.21761950850486756,0.9035227298736572,-0.2057139277458191,0.37593668699264529],"Transparency":0,"Color":["c3",0.6392157077789307,0.6352941393852234,0.6470588445663452],"Anchored":false,"Massless":true,"Material":["en","Material","SmoothPlastic"],"CastShadow":true,"Size":["v3",1.6408588886260987,1.9972660541534424,2.3055689334869386]},"c":"MeshPart","a":{"EmitDelay":0,"Transparency":0,"Roation":0,"CFrame":0,"TimeBeforeReset":0,"Duration":0,"Size":0},"ch":[{"i":2,"p":{"C1":["cf",0,0,0,1,0,0,0,1,0,0,0,1],"C0":["cf",0,0.15950918197631837,0,1,0,0,0,1,0,0,0,1],"Part1":["ref",1],"Part0":["ext","Head"]},"c":"Motor6D","ch":[],"n":"Weld"},{"i":3,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,2],"Speed":["nr",1,1],"Brightness":2,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,1.9036288261413575,0],[1,1.9036288261413575,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",0,0],"Texture":"rbxassetid://12683695494","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":8,"SpreadAngle":["v2",5,5],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.25,0.800000011920929,0],[0.6000000238418579,0.8999999761581421,0],[0.8999999761581421,0.949999988079071,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,0.5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"AuraCloud"},{"i":4,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":0.5,"FlipbookFramerate":["nr",60,60],"Drag":1,"FlipbookStartRandom":false,"TimeScale":0.25,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",0.75,1.5],"Speed":["nr",0,5],"Brightness":5,"FlipbookLayout":["en","ParticleFlipbookLayout","Grid8x8"],"Size":["ns",[[0,0.4000000059604645,0.10000000149011612],[1,0.20000000298023225,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","OneShot"],"RotSpeed":["nr",-30,30],"Texture":"rbxassetid://10536437810","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":15,"SpreadAngle":["v2",360,360],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.10000000149011612,0.30000001192092898,0],[1,0.5,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",0,360],"LightEmission":1,"Acceleration":["v3",0,5,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.14901961386203767,0,1],[1,0.14901961386203767,0,1]]]},"c":"ParticleEmitter","a":{"EmitCount":9},"ch":[],"n":"JoeStars"},{"i":5,"p":{"ShapeStyle":["en","ParticleEmitterShapeStyle","Volume"],"ZOffset":-2,"FlipbookFramerate":["nr",1,1],"Drag":0,"FlipbookStartRandom":false,"TimeScale":1,"LightInfluence":0,"VelocityInheritance":0,"ShapeInOut":["en","ParticleEmitterShapeInOut","Outward"],"Lifetime":["nr",1,1],"Speed":["nr",0,0],"Brightness":3,"FlipbookLayout":["en","ParticleFlipbookLayout","None"],"Size":["ns",[[0,0.4311484396457672,0],[0.4000000059604645,1.207215666770935,0],[0.699999988079071,1.5090197324752808,0],[0.875,1.207215666770935,0],[1,0.646722674369812,0]]],"Enabled":true,"FlipbookMode":["en","ParticleFlipbookMode","Loop"],"RotSpeed":["nr",-45,45],"Texture":"rbxassetid://7130084926","Squash":["ns",[[0,0,0],[1,0,0]]],"LockedToPart":true,"Rate":25,"SpreadAngle":["v2",0,0],"EmissionDirection":["en","NormalId","Top"],"Transparency":["ns",[[0,1,0],[0.20000000298023225,0.800000011920929,0],[0.5,0.8500000238418579,0],[1,1,0]]],"Orientation":["en","ParticleOrientation","FacingCamera"],"Rotation":["nr",-90,90],"LightEmission":1,"Acceleration":["v3",0,1,0],"Shape":["en","ParticleEmitterShape","Box"],"Color":["cs",[[0,0.06666667014360428,0,1],[1,0.06666667014360428,0,1]]]},"c":"ParticleEmitter","ch":[],"n":"Aura"}],"mesh":"rbxassetid://3847981083","n":"Handle"}],"from":"rtuofx23"}]=]
+
 	local function loadSavedLook()
-		if look or not (isfile and readfile and isfile(LOOK_FILE)) then
+		if look then
 			return
 		end
 		local ok, result = pcall(function()
-			return buildLook(HttpService:JSONDecode(readfile(LOOK_FILE)))
+			-- A local file overrides the built-in look; everyone else gets the built-in one.
+			local json = isfile and readfile and isfile(LOOK_FILE) and readfile(LOOK_FILE) or EMBEDDED_LOOK
+			return buildLook(HttpService:JSONDecode(json))
 		end)
 		if ok then
 			look = result
@@ -7079,7 +7675,7 @@ end
 					local char = me.Character
 					local root = char and char:FindFirstChild("HumanoidRootPart")
 					local attacker, index = args[signature[1]], signature[2]
-					if root and (attacker == root or attacker == char) and state.stardustSkin then
+					if root and (attacker == root or attacker == char) and state.stardustSkin and not state.auraM1 then
 						if standSummoned then
 							if name == "Swing" then
 								return
@@ -7274,6 +7870,9 @@ end
 
 	local function watchForHit(isStandOn, isFinisher)
 		watchForConfirmedHit(0.75, function(victim)
+			if state.auraM1 then
+				return -- Aura M1ing replaces these
+			end
 			if triggerParryCounterIfArmed(victim) then
 				return
 			end
@@ -8396,315 +8995,114 @@ end
 	addToggle(CosmeticsTab, "Choppy Animations", "choppyAnims", setChoppyAnims)
 	addSlider(CosmeticsTab, "Choppy Poses Per Second", "choppyRate", 1, 12, 1)
 
-	----- Sandevistan: the game's own Edgerunner special on any character, on this client only -----
+	----- Aura M1ing: your own M1s use Star Platinum's stand hit sound and effect, bass boosted, with heavy blood -----
 	do
-		local Sandy = { wanted = false }
-		local TEMPLATE_MARK = "JSHubSandyTemplate"
-		local LIMBS = { Head = true, Torso = true, HumanoidRootPart = true,
-			["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true }
+		local Aura = {}
 
-		local GHOST_LIFE = 1.1 * 0.55 -- the game's own afterimage lifetime
-		local MAX_GHOSTS = 30 -- Roblox draws 31 Highlights at once
-
-		local function clearGhosts()
-			for _, list in ipairs({ Sandy.live or {}, Sandy.pool or {} }) do
-				for _, ghost in ipairs(list) do
-					ghost.model:Destroy()
-				end
-			end
-			Sandy.live, Sandy.pool, Sandy.elapsed = {}, {}, 0
-		end
-
-		local function expireGhosts()
-			for index = #Sandy.live, 1, -1 do
-				local ghost = Sandy.live[index]
-				if os.clock() - ghost.born >= GHOST_LIFE then
-					table.remove(Sandy.live, index)
-					ghost.model.Parent = nil
-					table.insert(Sandy.pool, ghost)
-				end
-			end
-		end
-
-		local function buildGhost(character)
-			local folder = ReplicatedStorage.Effects.Characters.Edgerunner.Clones
-			local template = folder:FindFirstChild(LocalPlayer.Name .. "'s Clone") or folder:FindFirstChild(LocalPlayer.Name)
-			if not template then
-				return nil
-			end
-			local model = template:Clone()
-			model.Name = "JSHubSandyGhost"
-			local parts = {}
-			for _, object in ipairs(model:GetDescendants()) do
-				if object:IsA("BasePart") then
-					local source, names, node = character, {}, object
-					while node ~= model do
-						table.insert(names, 1, node.Name)
-						node = node.Parent
-					end
-					for _, name in ipairs(names) do
-						source = source and source:FindFirstChild(name)
-					end
-					object.CollisionGroup = "Clones"
-					object.Anchored, object.CanCollide, object.CanQuery, object.CanTouch = true, false, false, false
-					object.CastShadow = false
-					if object.Name == "HumanoidRootPart" or not source then
-						object.Transparency = 1
-					elseif object.Parent == model or object.Parent:IsA("Accessory") then
-						object.Transparency = 0
-					end
-					if source then
-						table.insert(parts, { source, object })
-					end
-				elseif object:IsA("Humanoid") then
-					object.EvaluateStateMachine = false
-					object.RequiresNeck = false
-					object.BreakJointsOnDeath = false
-					object.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-				end
-			end
-			-- Joints would drag neighbouring parts along while each part is being posed.
-			for _, object in ipairs(model:GetDescendants()) do
-				if object:IsA("JointInstance") or object:IsA("WeldConstraint") or object:IsA("Constraint")
-					or object:IsA("Animator") or object:IsA("LuaSourceContainer") or object:IsA("Sound") then
-					object:Destroy()
-				end
-			end
-			local highlight = model:FindFirstChildOfClass("Highlight") or Instance.new("Highlight")
-			highlight.FillTransparency = 0.5
-			highlight.OutlineTransparency = 1
-			highlight.DepthMode = Enum.HighlightDepthMode.Occluded
-			highlight.Parent = model
-			return { model = model, parts = parts, highlight = highlight }
-		end
-
-		local function spawnGhost(character)
-			if #Sandy.live >= MAX_GHOSTS then
+		local function play(victimPart)
+			local victim = victimPart and victimPart.Parent
+			if not victim or me:DistanceFromCharacter(victimPart.Position) > 75 then
 				return
 			end
-			local ghost = table.remove(Sandy.pool) or buildGhost(character)
-			if not ghost then
-				return
-			end
-			for _, pair in ipairs(ghost.parts) do
-				pair[2].CFrame = pair[1].CFrame
-			end
-			ghost.highlight.FillColor = Sandy.module.GetCurrentColor()
-			ghost.highlight.Enabled = true
-			ghost.born = os.clock()
-			ghost.model.Parent = workspace:FindFirstChild("Visuals") or workspace
-			table.insert(Sandy.live, ghost)
-		end
+			local ok, err = pcall(function()
+				local rs = game:GetService("ReplicatedStorage")
+				local replication = rs.Modules.Player.Replication
+				local effects = require(replication.EffectUtility)
+				local blood = require(replication.Global.Blood)
+				local shake = require(replication.Global.CameraShake)
+				local barrage = replication.VFX["Stardust Crusader"]["Heavy Barrage"]
+				local torso = victim:FindFirstChild("Torso") or victimPart
 
-		-- The game's rule: afterimages only while some animation other than Idle is playing.
-		local function isAnimating(character)
-			local humanoid = character:FindFirstChildOfClass("Humanoid")
-			local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-			for _, track in ipairs(animator and animator:GetPlayingAnimationTracks() or {}) do
-				if track.Animation and track.Animation.Name ~= "Idle" then
-					return true
+				-- Stand M1 hit sound (template volume 0.75), doubled, with the low band stacked three times.
+				local sound = barrage.SFX.BarrageHit:Clone()
+				sound.Volume = 1.6
+				for priority = 1, 3 do
+					local eq = Instance.new("EqualizerSoundEffect")
+					eq.LowGain, eq.MidGain, eq.HighGain = 10, -2, -4
+					eq.Priority = priority
+					eq.Parent = sound
 				end
-			end
-			return false
-		end
+				sound.Parent = torso
+				sound:Play()
+				game:GetService("Debris"):AddItem(sound, 3)
 
-		local function notify(text)
-			Rayfield:Notify({ Title = "Sandevistan", Content = text, Duration = 5 })
-		end
+				effects.CloneAndEmit(rs.Effects.Characters["Stardust Crusader"].VFX.BarrageHit, torso)
+				shake(2, 30, 0.01, 0.065, Vector3.new(0.8, 0.8, 0.8))
 
-		-- Destroys our template and the afterimages the game parked after stamping them from it.
-		local function removeTemplate()
-			clearGhosts()
-			if Sandy.template then
-				Sandy.template:Destroy()
-				Sandy.template = nil
-			end
-			local storage = ReplicatedStorage:FindFirstChild("SandyAfterimageStorage")
-			for _, child in ipairs(storage and storage:GetChildren() or {}) do
-				if child:GetAttribute(TEMPLATE_MARK) then
-					child:Destroy()
-				end
-			end
-		end
-
-		-- The game stamps every afterimage from Clones["<name>'s Clone"], which only exists for Edgerunner.
-		-- Start reads it once, so it has to be there before Start is called.
-		local function buildTemplate(character)
-			removeTemplate()
-			local folder = ReplicatedStorage.Effects.Characters.Edgerunner.Clones
-			local name = LocalPlayer.Name .. "'s Clone"
-			if folder:FindFirstChild(name) or folder:FindFirstChild(LocalPlayer.Name) then
-				return -- the game's own template
-			end
-
-			local archivable = character.Archivable
-			character.Archivable = true
-			local model = character:Clone()
-			character.Archivable = archivable
-			assert(model, "the character could not be cloned")
-
-			local CollectionService = game:GetService("CollectionService")
-			for _, object in ipairs(model:GetDescendants()) do
-				for _, tag in ipairs(CollectionService:GetTags(object)) do
-					CollectionService:RemoveTag(object, tag)
-				end
-				if object.Name == "RagdollComponents" or object:IsA("LuaSourceContainer") or object:IsA("Sound")
-					or object:IsA("ParticleEmitter") or object:IsA("Trail") or object:IsA("Beam")
-					or object:IsA("Light") or object:IsA("Highlight") or object:IsA("BillboardGui")
-					or object:IsA("ForceField") then
-					object:Destroy()
-				elseif object:IsA("BasePart") then
-					local limb = object.Parent == model and LIMBS[object.Name]
-					-- The game forces accessory handles visible, so hidden hitboxes must not be copied.
-					if not limb and object.Transparency >= 1 and not object:FindFirstChildWhichIsA("BasePart", true) then
-						object:Destroy()
-					else
-						-- A Humanoid turns CanCollide back on for Head and Torso; the group is what stops the push.
-						object.CollisionGroup = "Clones"
-						object.Anchored, object.CanCollide, object.CanQuery, object.CanTouch = true, false, false, false
-					end
-				end
-			end
-			for _, tag in ipairs(CollectionService:GetTags(model)) do
-				CollectionService:RemoveTag(model, tag)
-			end
-			model.Name = name
-			model:SetAttribute(TEMPLATE_MARK, true)
-			model.Parent = folder
-			Sandy.template = model
-		end
-
-		local function exitEffect(record)
-			local character = LocalPlayer.Character
-			if character and record and Sandy.records[character.Name] == record then
-				-- Leaving flash and sound.
-				local ok, err = pcall(Sandy.module.Exit, character)
-				if not ok then
-					warn("[JumpShowdownHub] Sandevistan exit: " .. tostring(err))
-				end
-				-- Stops Start's delayed calls from tinting the screen after we have left.
-				record.hasAppliedVisuals = true
-			end
-		end
-
-		local function enterEffect()
-			local character = LocalPlayer.Character
-			if not (character and character:FindFirstChild("HumanoidRootPart") and character:FindFirstChildOfClass("Humanoid")) then
-				return
-			end
-			Sandy.starting = true
-			task.spawn(function()
-				local built, buildError = pcall(buildTemplate, character)
-				if not built then
-					warn("[JumpShowdownHub] Sandevistan afterimages: " .. tostring(buildError))
-					notify("Afterimages could not be built (see console).")
-				end
-				-- No extra arguments: the normal cast, with the first-use frames and 9-tick afterimages.
-				local ok, err = pcall(Sandy.module.Start, character)
-				Sandy.starting = false
-				if not ok then
-					warn("[JumpShowdownHub] Sandevistan start: " .. tostring(err))
-					notify("The game's effect failed to start (see console).")
-					Sandy.wanted = false
-				end
-				-- Switched off while starting: leave now that the game has finished setting up.
-				if not Sandy.wanted then
-					exitEffect(Sandy.records[character.Name])
-					removeTemplate()
-				end
-			end)
-		end
-
-		local function step(deltaTime)
-			expireGhosts()
-			local character = LocalPlayer.Character
-			local record = character and Sandy.records[character.Name]
-
-			-- Died, respawned, or the game's own special ended it: enter again while the switch is on.
-			if not record then
-				if not Sandy.starting and os.clock() >= Sandy.retryAt then
-					Sandy.retryAt = os.clock() + 1
-					enterEffect()
-				end
-				return
-			end
-			if record.greenLighting then
-				record.greenLighting.Name = "JSHubSandy"
-			end
-			if record.newBloom then
-				record.newBloom.Name = "JSHubSandy"
-			end
-
-			local rate = state.sandyRate
-			record.showClones = rate == 0
-			if rate == 0 or not isAnimating(character) then
-				Sandy.elapsed = 0
-				return
-			end
-			-- At most one per frame, so the real rate cannot exceed the frame rate.
-			local interval = 1 / rate
-			Sandy.elapsed = math.min(Sandy.elapsed + deltaTime, interval * 2)
-			if Sandy.elapsed >= interval then
-				Sandy.elapsed = Sandy.elapsed - interval
-				spawnGhost(character)
-			end
-		end
-
-		local function disable()
-			if not Sandy.wanted and not Sandy.connection then
-				return
-			end
-			Sandy.wanted = false
-			if Sandy.connection then
-				Sandy.connection:Disconnect()
-				Sandy.connection = nil
-			end
-			clearGhosts()
-			local character = LocalPlayer.Character
-			if not Sandy.starting then
-				exitEffect(character and Sandy.records[character.Name])
-				removeTemplate()
-			end
-		end
-
-		local function enable()
-			if not Sandy.module then
-				local ok, result = pcall(function()
-					local module = require(ReplicatedStorage.Modules.Player.Replication.VFX.Edgerunner.Sandevistan)
-					-- Upvalue 5 of Start is the module's table of running effects, keyed by character name.
-					local records = debug.getupvalue(module.Start, 5)
-					assert(type(records) == "table", "the Sandevistan module changed")
-					Sandy.records = records
-					return module
-				end)
-				if not ok then
-					warn("[JumpShowdownHub] Sandevistan: " .. tostring(result))
-					notify("Not available on this game version or executor.")
+				local head = victim:FindFirstChild("Head")
+				if not head then
 					return
 				end
-				Sandy.module = result
+				-- The stand dash hit's blood, with a bigger spray out of both sides.
+				local mouth = head:FindFirstChild("MouthAttachment")
+				if mouth then
+					blood.BloodRays("SpitOut", mouth)
+				end
+				for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+					blood.BloodRaysWithoutPreset(head, {
+						DontHaveRange = true,
+						Power = 40,
+						Amount = Vector2.new(18, 24),
+						Spread = Vector2.new(70, 70),
+						Face = face,
+						Color = Color3.fromRGB(66, 0, 0),
+						PoolSize = 1.8,
+						PoolDuration = 5,
+						PoolDurationTransition = 1.5,
+					})
+				end
+				require(barrage).Bleed(torso, 12, 0.1)
+			end)
+			if not ok then
+				warn("[JumpShowdownHub] Aura M1ing: " .. tostring(err))
 			end
-			disable()
-			Sandy.wanted = true
-			clearGhosts()
-			Sandy.retryAt = os.clock() + 1
-			if not Sandy.starting then
-				enterEffect()
-			end
-			Sandy.connection = RunService.Heartbeat:Connect(step)
 		end
 
-		HOOK_UNDO[#HOOK_UNDO + 1] = disable
+		local function mine(value)
+			local char = me.Character
+			return state.auraM1 and char and typeof(value) == "Instance" and (value == char or value:IsDescendantOf(char))
+		end
 
-		CosmeticsTab:CreateSection("Sandevistan (look is local)")
-		addToggle(CosmeticsTab, "Sandevistan", "sandevistan", function(on)
-			if on then
-				enable()
-			else
-				disable()
+		-- M1 effect function -> argument holding the attacker, argument holding the victim part (nil: a swing, muted).
+		local SIGNATURES = {
+			Swing = { 1 },
+			SpecialSwing = { 1 },
+			Hit = { 1, 2 },
+			Uppercut = { 3, 1 },
+			["Down Slam"] = { 3, 1 },
+		}
+
+		-- Installed once at load, so the Stardust mod wraps on top of it and restores back to it.
+		function Aura.install()
+			local module = require(game:GetService("ReplicatedStorage").Modules.Player.Replication.VFX.Global.M1)
+			for name, signature in pairs(SIGNATURES) do
+				local original = module[name]
+				if type(original) == "function" then
+					local function wrapper(...)
+						local args = { ... }
+						if mine(args[signature[1]]) then
+							if signature[2] then
+								task.spawn(play, args[signature[2]])
+							end
+							return
+						end
+						return original(...)
+					end
+					module[name] = wrapper
+					HOOK_UNDO[#HOOK_UNDO + 1] = function()
+						module[name] = original
+					end
+				end
 			end
-		end)
-		addSlider(CosmeticsTab, "Afterimages Per Second (0 = game)", "sandyRate", 0, 50, 1, nil, "/s")
+		end
+
+		local ok, err = pcall(Aura.install)
+		if not ok then
+			warn("[JumpShowdownHub] Aura M1ing could not hook the M1 effects: " .. tostring(err))
+		end
+
+		CosmeticsTab:CreateSection("Aura M1ing (look and sound are local)")
+		addToggle(CosmeticsTab, "Aura M1ing", "auraM1")
 	end
 	----- Christmas skins: Anubis Candycane and Pink Chara on your own character, this client only -----
 	;(function()
@@ -9339,7 +9737,6 @@ end
 		local me = Players.LocalPlayer
 		local Anims = RS:WaitForChild("Animations"):WaitForChild("Emotes")
 		local VFX = RS.Modules.Player.Replication.VFX.Emotes
-		local ELEMENT = "Emote (local)"
 		local DATA_FILE = "JumpShowdownEmoteMotion.json"
 		local PAL_HAIR = "63690008" -- the bacon hair; asset name checked with GetProductInfo
 
@@ -9352,23 +9749,22 @@ end
 		-- Measured on a real emote in place version 11161: walking is multiplied by 0.02 (16 -> 0.32), and
 		-- "Boneyard March" also pushes the character forward at 10 studs/s. Other auto-movement is learned by watching.
 		local SLOW = 0.02
-		-- Erased and Boombox come from the movement learner's saved file (place version 11161).
+		-- Erased, Boombox and FEEL LIKE A MONSTER come from the movement learner's saved file (place version 11161).
 		local AUTO_MOVE = { ["Boneyard March"] = { x = 0, z = -10 }, Erased = { x = 0, z = -28 },
-			Boombox = { x = 0, z = -16 } }
+			Boombox = { x = 0, z = 16 }, ["FEEL LIKE A MONSTER"] = { x = -0.1, z = -16 } }
 		-- Paired clips carry their own offsets, so the partner normally shares your CFrame. These pairs would overlap
 		-- there; the game places them server-side, so these positions are estimates.
 		local FACING = CFrame.new(0, 0, -3) * CFrame.Angles(0, math.pi, 0)
 		local BESIDE = CFrame.new(4, 0, 0)
-		local PLACEMENT = { Handshake = FACING, Hug = FACING, Emperor = BESIDE, ["Get Jiggy"] = BESIDE,
+		local PLACEMENT = { UNO = FACING, ["Rock Paper Scissors"] = FACING, Handshake = FACING, Hug = FACING, Emperor = BESIDE, ["Get Jiggy"] = BESIDE,
 			["Jitter Bugging"] = BESIDE, Mesmerizer = BESIDE, ["The Moon"] = BESIDE, ["Those Who Know"] = BESIDE,
 			-- Their clips put both torsos on the same spot (or there is no partner clip).
-			Shadowbox = CFrame.new(0, 0, -4) * CFrame.Angles(0, math.pi, 0), ["Yuta Drag"] = FACING,
-			["Chainsaw Heart"] = FACING }
+			Shadowbox = CFrame.new(0, 0, -4) * CFrame.Angles(0, math.pi, 0), ["Yuta Drag"] = FACING }
 		local ACTION = { [Enum.AnimationPriority.Action] = true, [Enum.AnimationPriority.Action2] = true,
 			[Enum.AnimationPriority.Action3] = true, [Enum.AnimationPriority.Action4] = true }
 
 		-- Emotes whose VFX Start takes more than the character. Read from each module's Start in place version 11161.
-		local VICTIM = { ["Combat Gods"] = true, ["Chainsaw Heart"] = true, ["Lets Talk"] = true, Conquest = true,
+		local VICTIM = { ["Combat Gods"] = true, ["Lets Talk"] = true, Conquest = true,
 			["Enuma Elish"] = true, ["I Got This"] = true, ["Judgement Cut End"] = true, Overdrive = true,
 			["Projection Sorcery"] = true, ["The Final Showdown"] = true, ["Final Matchup"] = true }
 		-- These modules build their own extra characters, so no dummy is spawned for them.
@@ -9399,6 +9795,9 @@ end
 		end
 
 		local session, token, loading = nil, 0, false
+		local emoteSfx = {} -- cut / allow, filled in by the cutscene SFX block
+		-- Seconds of near-silence at the start of the Scenario audio (PlaybackLoudness, place version 11161).
+		local SCENARIO_LEAD_IN = 0.35
 
 		local function parts(char)
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -9423,6 +9822,22 @@ end
 				end
 			end
 		end
+
+		-- Emotes where "User" / "Victim" belong to the cutscene's own copies and travel up to 877 studs from the
+		-- root: played on your real body they drag your torso across the map. These are the clips for the real
+		-- characters. "seconds" ends an emote whose body clip loops.
+		local BODY_CLIPS = {
+			-- Windup first; the slap fight is what your real bodies do once the cutscene has started. The cutscene
+			-- begins at 1.76 s (StartMain) and its black screen at 34.8 s of the User clip; the game's cleanup runs
+			-- only when the emote stops, so "once" ends it there even with Cancelable off (place version 11161).
+			["The Final Showdown"] = { user = "WindupUser", userLoop = "Bicker/Player1", partner = "WindupVictim",
+				partnerLoop = "Bicker/Player2", seconds = 45, once = true }, -- fallback; see BlackScreen in start()
+			["Final Matchup"] = { user = "Start", partner = "Start", loop = true, seconds = 83.3 },
+			["Link Click"] = { user = "Start" },
+			["My World"] = { user = "Start" },
+			["Hermit Purple"] = { user = "Start" },
+		}
+		PLACEMENT["Final Matchup"] = BESIDE
 
 		-- Which animations the user plays and which each partner plays.
 		local function plan(name)
@@ -9463,6 +9878,11 @@ end
 			if name == "Shadowbox" then
 				partners = { { intro = anim(e, "Start"), loop = anim(e, "Idle") } }
 			end
+			if name == "UNO" then
+				partners = { { intro = anim(e, "Idle") } }
+			elseif name == "Rock Paper Scissors" then
+				partners = { { intro = anim(e, "Start") } }
+			end
 			if VICTIM[name] and #partners == 0 then
 				partners[1] = {}
 			end
@@ -9477,7 +9897,20 @@ end
 			elseif name ~= "Handshake" then
 				waiting = nil
 			end
-			return { user = user, partners = partners, folder = e, waiting = waiting }
+			local body = BODY_CLIPS[name]
+			if body then
+				local mine = anim(e, body.user)
+				if mine then
+					user = { intro = mine, loop = body.userLoop and anim(e, body.userLoop) or body.loop and mine or nil }
+				end
+				local theirs = body.partner and anim(e, body.partner)
+				if theirs then
+					partners = { { intro = theirs,
+						loop = body.partnerLoop and anim(e, body.partnerLoop) or body.loop and theirs or nil } }
+				end
+			end
+			return { user = user, partners = partners, folder = e, waiting = waiting,
+				seconds = body and body.seconds, once = body and body.once, ownBody = body ~= nil }
 		end
 
 		----- Partner: a random friend, a bacon, or a grey blocky rig -----
@@ -9518,19 +9951,9 @@ end
 			return d
 		end
 
-		local function buildPartner()
-			local choice, key, label, userId = state.emotePartner, nil, nil, nil
-			if choice == "Random friend" then
-				local list = friendList()
-				if #list > 0 then
-					local f = list[math.random(#list)]
-					key, label, userId = f.Id, f.DisplayName or f.Username, f.Id
-				else
-					choice = "Bacon"
-				end
-			end
-			key = key or choice
-			label = label or choice
+		local nextFriend -- rolled ahead of time so its model is ready when an emote starts
+
+		local function partnerTemplate(key, choice, userId)
 			if not templates[key] then
 				local ok, model = pcall(function()
 					local desc = userId and Players:GetHumanoidDescriptionFromUserId(userId)
@@ -9547,6 +9970,41 @@ end
 				end
 				templates[key] = model
 			end
+			return templates[key]
+		end
+
+		local function warmPartner()
+			local choice = state.emotePartner
+			if choice == "Random friend" then
+				local list = friendList()
+				if #list > 0 then
+					nextFriend = nextFriend or list[math.random(#list)]
+					partnerTemplate(nextFriend.Id, choice, nextFriend.Id)
+					return
+				end
+				choice = "Bacon"
+			end
+			partnerTemplate(choice, choice, nil)
+		end
+
+		local function buildPartner()
+			local choice, key, label, userId = state.emotePartner, nil, nil, nil
+			if choice == "Random friend" then
+				local list = friendList()
+				if #list > 0 then
+					local f = nextFriend or list[math.random(#list)]
+					nextFriend = nil
+					key, label, userId = f.Id, f.DisplayName or f.Username, f.Id
+				else
+					choice = "Bacon"
+				end
+			end
+			key = key or choice
+			label = label or choice
+			if not partnerTemplate(key, choice, userId) then
+				return nil
+			end
+			task.spawn(warmPartner)
 			local model = templates[key]:Clone()
 			model.Name = label
 			for _, p in ipairs(model:GetDescendants()) do
@@ -9593,12 +10051,78 @@ end
 			return wm, animator, pairsList
 		end
 
+		-- VFX modules add their own Motor6Ds to the character (rocks, wings, camera). With the pose playing on the
+		-- shadow rig those joints need a twin there, or they stay frozen in their rest pose on your body.
+		local function followRigJoints(s, char)
+			local twin, pending = {}, {} -- real part -> shadow part, joints still to mirror
+			for _, pair in ipairs(s.pairs) do
+				twin[pair[1].Part0], twin[pair[1].Part1] = pair[2].Part0, pair[2].Part1
+			end
+			local model = s.shadow:FindFirstChildOfClass("Model")
+			local function selfAnimated(motor)
+				local node = motor.Parent
+				while node and node ~= char do
+					if node:FindFirstChildOfClass("AnimationController") or node:FindFirstChildOfClass("Humanoid") then
+						return true
+					end
+					node = node.Parent
+				end
+				return false
+			end
+			s.conns[#s.conns + 1] = char.DescendantAdded:Connect(function(d)
+				if d:IsA("Motor6D") then
+					pending[d] = true
+				end
+			end)
+			-- Runs before the pose copy below, which connects after this one.
+			s.conns[#s.conns + 1] = RunService.PreSimulation:Connect(function()
+				local progressed = true
+				while progressed do -- chains: a joint can hang off a part another new joint adds
+					progressed = false
+					for motor in pairs(pending) do
+						local p0, p1 = motor.Part0, motor.Part1
+						if not motor:IsDescendantOf(char) or selfAnimated(motor) then
+							pending[motor] = nil
+						elseif p0 and p1 and twin[p0] then
+							pending[motor] = nil
+							progressed = true
+							if not twin[p1] then
+								local part = Instance.new("Part")
+								part.Name, part.Size, part.Transparency = p1.Name, Vector3.one, 1
+								part.CanCollide, part.CanTouch, part.CanQuery, part.Massless = false, false, false, true
+								local m = Instance.new("Motor6D")
+								m.Name, m.C0, m.C1 = motor.Name, motor.C0, motor.C1
+								m.Part0, m.Part1 = twin[p0], part
+								part.Parent = model
+								m.Parent = twin[p0]
+								twin[p1] = part
+								s.pairs[#s.pairs + 1] = { motor, m }
+							end
+						end
+					end
+				end
+			end)
+		end
+
 		----- Sound and body props -----
 		local function playSound(name, char, job)
 			local folder = RS:FindFirstChild("Emotes")
 			local template = folder and folder:FindFirstChild(SOUND_ALIAS[name] or name)
 			if template and template:IsA("Folder") then
-				template = template:FindFirstChild("Collab")
+				if template:GetAttribute("Randomise") then
+					-- The server's real odds are not visible to the client, so every variant is equally likely.
+					local variants = {}
+					for _, child in ipairs(template:GetChildren()) do
+						if child:IsA("Sound") then
+							variants[#variants + 1] = child
+						end
+					end
+					template = #variants > 0 and variants[math.random(#variants)] or nil
+				else
+					-- Not random: join-in sound, else the solo one ("IT'S YOU!?", "The Cruler").
+					template = template:FindFirstChild("Collab") or template:FindFirstChild("Vocal")
+						or template:FindFirstChild("Passive")
+				end
 			end
 			local torso = char:FindFirstChild("Torso")
 			if not (template and template:IsA("Sound") and torso) then
@@ -9607,8 +10131,17 @@ end
 			local s = template:Clone()
 			s.Looped = not template:GetAttribute("DontLoop")
 			s.SoundGroup = SoundService:FindFirstChild("Emotes")
+			if name == "Scenario" then
+				s:SetAttribute("JSHubVoice", true)
+				track(s.DidLoop:Connect(function()
+					s.TimePosition = SCENARIO_LEAD_IN
+				end))
+			end
 			s.Parent = torso
 			s:Play()
+			if name == "Scenario" then
+				s.TimePosition = SCENARIO_LEAD_IN
+			end
 			job[#job + 1] = s
 			return s
 		end
@@ -9637,11 +10170,18 @@ end
 		-- Copies what the server added to a character for an emote. Cloning the whole character keeps joint
 		-- references consistent; joints that point at limbs are stored by limb name.
 		local function captureProps(name, char, baseline)
+			-- What the VFX module builds itself (rocks, wings, auras) must not be saved, or a replay doubles it.
+			local module, fromModule = VFX:FindFirstChild(name), {}
+			for _, d in ipairs(module and module:GetDescendants() or {}) do
+				fromModule[d.ClassName .. "/" .. d.Name] = true
+			end
 			local marked = {}
 			for _, d in ipairs(char:GetDescendants()) do
-				if not baseline[d] and (d:IsA("BasePart") or d:IsA("Model") or d:IsA("Accessory")
+				if not baseline[d] and not fromModule[d.ClassName .. "/" .. d.Name] and (d:IsA("BasePart") or d:IsA("Model") or d:IsA("Accessory")
 					or d:IsA("JointInstance") or d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam"))
-					and not d:FindFirstAncestorOfClass("Tool") then
+					and not d:FindFirstAncestorOfClass("Tool")
+					and d.Name ~= "JSHubAura" and not d:FindFirstAncestor("JSHubAura")
+					and d.Name ~= "JSHubProp" and not d:FindFirstAncestor("JSHubProp") then
 					d:SetAttribute("JSNew", true)
 					marked[#marked + 1] = d
 				end
@@ -9692,6 +10232,79 @@ end
 			props[name] = holder
 		end
 
+		----- Preload: an effect whose texture or clip is still downloading shows late or not at all -----
+		local preloaded = {}
+
+		local function preloadEmote(name)
+			if preloaded[name] then
+				return
+			end
+			local list = {}
+			local function add(source)
+				if source then
+					list[#list + 1] = source
+					for _, d in ipairs(source:GetDescendants()) do
+						list[#list + 1] = d
+					end
+				end
+			end
+			add(VFX:FindFirstChild(name))
+			add(Anims:FindFirstChild(name))
+			add(RS:FindFirstChild("Emotes") and RS.Emotes:FindFirstChild(SOUND_ALIAS[name] or name))
+			local ok = pcall(function()
+				game:GetService("ContentProvider"):PreloadAsync(list)
+				-- Particle, beam and trail textures can still appear late on their first draw. Draw each one once,
+				-- as an almost invisible 1px image, so it is decoded before the effect needs it.
+				local gui, labels, seen = Instance.new("ScreenGui"), {}, {}
+				gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "JSHubTextureWarm", false, -1000
+				for _, d in ipairs(list) do
+					if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Decal") then
+						local url = d.Texture
+						if url ~= "" and not seen[url] then
+							seen[url] = true
+							local label = Instance.new("ImageLabel")
+							label.Size, label.BackgroundTransparency = UDim2.fromOffset(1, 1), 1
+							label.ImageTransparency, label.Image = 0.99, url
+							label.Parent = gui
+							labels[#labels + 1] = label
+						end
+					end
+				end
+				if #labels > 0 then
+					gui.Parent = PlayerGui
+					pcall(function()
+						game:GetService("ContentProvider"):PreloadAsync(labels)
+					end)
+					for _ = 1, 5 do
+						task.wait()
+					end
+				end
+				gui:Destroy()
+			end)
+			preloaded[name] = ok or nil
+		end
+
+		-- Partner clips without a loop keep their last pose until the emote ends. Otherwise a partner whose clip is
+		-- shorter than yours (Combat Gods: 131 s against 140 s) snaps back to standing.
+		local function holdEnds(s, dt)
+			for t in pairs(s.hold) do
+				if t.Length > 0 and not t.Looped then
+					local margin = math.max(0.05, state.emoteRate * dt * 2)
+					if not s.held[t] and t.IsPlaying and t.TimePosition >= t.Length - margin then
+						s.held[t] = true
+						t:AdjustSpeed(0)
+					elseif not t.IsPlaying and s.started[t] then
+						-- A frame hitch let it run out: put it back on the last pose.
+						s.held[t] = true
+						t:Play(0)
+						t:AdjustSpeed(0)
+						t.TimePosition = t.Length - 0.02
+					end
+					s.started[t] = s.started[t] or t.IsPlaying or nil
+				end
+			end
+		end
+
 		----- Stop / start -----
 		local function killCutscene()
 			local ok, shared_ = pcall(require, RS.Modules.Player.Replication.Global.RunCameraRig.shared)
@@ -9701,7 +10314,282 @@ end
 			end
 		end
 
-		local function stop()
+		----- Hit effects: the M1 module picks a handler from "EmoteHitEffect" tags on the attacker's character -----
+		local function applyHitEffect(name, char)
+			if name ~= "Chainsaw Heart" and name ~= "Thunder Goddess" then
+				return
+			end
+			local ok, err = pcall(function()
+				local replication = RS.Modules.Player.Replication
+				local handlers = require(replication.VFX.Global.M1.CustomEmoteHits)
+				-- The game ships a handler for Thunder Goddess only. Chainsaw Heart has the blood and spark
+				-- attachments in its Assets (unused by the emote itself) but no handler, so this one is added.
+				if name == "Chainsaw Heart" and not handlers[name] then
+					local effects = require(replication.EffectUtility)
+					local assets = VFX["Chainsaw Heart"].Assets
+					local handler = { Hit = function(hit)
+						hit.playDefaultSound()
+						effects.EmitEffects(assets.root["1"], hit.victimRootPart)
+						effects.EmitEffects(assets.leftarm.Main, hit.victimRootPart)
+					end }
+					handlers[name] = handler
+					HOOK_UNDO[#HOOK_UNDO + 1] = function()
+						if handlers[name] == handler then
+							handlers[name] = nil
+						end
+					end
+				end
+				local old = char:FindFirstChild("JSHubHitEffect")
+				if old then
+					old:Destroy()
+				end
+				-- Stays until you respawn or use the other hit-effect emote.
+				local tag = require(RS.Modules.Shared.Game.EmoteHitStack).Push({ name = "JSHubHitEffect", effect = name, model = char })
+				HOOK_UNDO[#HOOK_UNDO + 1] = function()
+					tag:Destroy()
+				end
+			end)
+			if not ok then
+				warn("[JumpShowdownHub] hit effect " .. name .. ": " .. tostring(err))
+			end
+		end
+
+		----- Chainsaw Heart: the game welds the module's chainsaw onto you and hands it to the VFX -----
+		local wornChainsaw
+
+		local function removeChainsaw()
+			if wornChainsaw then
+				wornChainsaw:Destroy()
+				wornChainsaw = nil
+			end
+		end
+		HOOK_UNDO[#HOOK_UNDO + 1] = removeChainsaw
+
+		local function wearChainsaw(char)
+			local module = VFX:FindFirstChild("Chainsaw Heart")
+			local template = module and module:FindFirstChild("Chainsaw")
+			if not template then
+				warn("[JumpShowdownHub] Chainsaw Heart: chainsaw model not found")
+				return nil
+			end
+			local model = template:Clone()
+			model.Name = "JSHubChainsaw"
+			for _, limbName in ipairs({ "Head", "Left Arm", "Right Arm" }) do
+				local piece, limb = model:FindFirstChild(limbName), char:FindFirstChild(limbName)
+				local weld = piece and piece:FindFirstChild("Weld")
+				if not (weld and limb) then
+					warn("[JumpShowdownHub] Chainsaw Heart: cannot weld " .. limbName)
+					model:Destroy()
+					return nil
+				end
+				weld.Part0 = limb
+			end
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("BasePart") then
+					d.CanCollide, d.CanTouch, d.CanQuery, d.Massless, d.Anchored = false, false, false, true, false
+				end
+			end
+			model.Parent = char
+			wornChainsaw = model
+			return model
+		end
+
+		-- One private copy of each VFX module is kept for the whole session, so what a module remembers between
+		-- uses (Climax Jumping's follower and music) can still be cleaned up later.
+		local warped = {} -- emote name -> { mod, s = the session the copy follows }
+
+		local function cleanLingering(name)
+			local rec = warped[name]
+			if not rec then
+				return
+			end
+			for _, fn in pairs(rec.mod) do
+				if type(fn) == "function" and not iscclosure(fn) then
+					for _, v in pairs(debug.getupvalues(fn)) do
+						pcall(function()
+							-- a Job instance, not the Job class (which has "new")
+							if type(v) == "table" and rawget(v, "new") == nil and type(v.Task) == "function"
+								and type(v.Clean) == "function" then
+								v:Clean()
+							end
+						end)
+					end
+				end
+			end
+		end
+		HOOK_UNDO[#HOOK_UNDO + 1] = function()
+			for name in pairs(warped) do
+				cleanLingering(name)
+			end
+		end
+
+		-- Modules hide your body and accessories and do not always undo it after a cancel.
+		local function saveLooks(char)
+			local looks = {}
+			for _, d in ipairs(char:GetDescendants()) do
+				if d:IsA("BasePart") then
+					looks[d] = { d.Transparency, d.LocalTransparencyModifier }
+				elseif d:IsA("Decal") then
+					looks[d] = { d.Transparency }
+				end
+			end
+			return looks
+		end
+
+		local function restoreLooks(looks)
+			for d, v in pairs(looks) do
+				if d.Parent then
+					d.Transparency = v[1]
+					if v[2] then
+						d.LocalTransparencyModifier = v[2]
+					end
+				end
+			end
+		end
+
+		local retimed = setmetatable({}, { __mode = "k" }) -- effect -> its own delay attributes, restored on stop
+
+		local function restoreTimings()
+			for inst, saved in pairs(retimed) do
+				for key, value in pairs(saved) do
+					pcall(inst.SetAttribute, inst, key, value)
+				end
+			end
+			table.clear(retimed)
+		end
+
+		----- After-effects: what you keep wearing once an emote has finished -----
+		-- These modules ship the models but never use them (checked in place version 11161), so the server must
+		-- add them. When it does, and that it lasts until respawn, are assumptions.
+		local AURA = {
+			from = {
+				["Black Hole Spell"] = "Parts/Aura", ["Climax Jumping"] = "Parts/Aura",
+				["Heian Awakening"] = "Parts/Aura", ["Hermit Purple"] = "Parts/Aura", ["Link Click"] = "Parts/Aura",
+				["My World"] = "Parts/Aura", ["Promised Ring"] = "Parts/Aura", ["Thunder Goddess"] = "Parts/Aura",
+				["Love Train"] = "Aura", Vollstandig = "Parts/Wings",
+			},
+			-- First sound once, then the second one for as long as the aura is worn (assumed order).
+			music = { ["Promised Ring"] = { "start", "loop" } },
+		}
+
+		function AURA.remove()
+			if AURA.worn then
+				AURA.worn:Destroy()
+				AURA.worn = nil
+			end
+		end
+		HOOK_UNDO[#HOOK_UNDO + 1] = AURA.remove
+
+		local function looseParts(part)
+			part.Anchored, part.CanCollide, part.CanTouch, part.CanQuery, part.Massless = false, false, false, false, true
+		end
+
+		local function weldTo(part, limb)
+			looseParts(part)
+			part.CFrame = limb.CFrame
+			local weld = Instance.new("Weld")
+			weld.Name, weld.Part0, weld.Part1, weld.Parent = "JSHubWeld", limb, part, part
+		end
+
+		function AURA.playMusic(name, module, holder)
+			local order = AURA.music[name]
+			if not order then
+				return
+			end
+			local function play(soundName)
+				local template = module:FindFirstChild(soundName)
+				if not (template and template:IsA("Sound") and holder.Parent) then
+					return nil
+				end
+				local sound = template:Clone()
+				sound.SoundGroup = SoundService:FindFirstChild("Emotes")
+				sound.Parent = holder
+				sound:Play()
+				return sound
+			end
+			local intro = play(order[1])
+			if intro then
+				intro.Ended:Once(function()
+					play(order[2])
+				end)
+			end
+		end
+
+		function AURA.give(name, char)
+			local path, module = AURA.from[name], VFX:FindFirstChild(name)
+			local torso = char and char:FindFirstChild("Torso")
+			if not (path and module and torso) then
+				return
+			end
+			if AURA.worn and AURA.worn.Parent == char and AURA.worn:GetAttribute("Emote") == name then
+				return
+			end
+			local template = module
+			for piece in path:gmatch("[^/]+") do
+				template = template and template:FindFirstChild(piece)
+			end
+			if not template then
+				warn("[JumpShowdownHub] " .. name .. ": after-effect " .. path .. " not found")
+				return
+			end
+			AURA.remove()
+			local model = Instance.new("Model")
+			model.Name = "JSHubAura"
+			model:SetAttribute("Emote", name)
+			local copy = template:Clone()
+			local holder -- the part that carries loose emitters and the music
+			if copy:IsA("BasePart") then -- My World: one torso-sized part
+				weldTo(copy, torso)
+				copy.Parent, holder = model, copy
+			elseif name == "Vollstandig" then -- wings: a MeshPart on the model's own Motor6D
+				local joint = copy:FindFirstChild("Wings")
+				if not (joint and joint:IsA("Motor6D")) then
+					copy:Destroy()
+					model:Destroy()
+					warn("[JumpShowdownHub] Vollstandig: wing joint not found")
+					return
+				end
+				for _, d in ipairs(copy:GetDescendants()) do
+					if d:IsA("BasePart") then
+						looseParts(d)
+					end
+				end
+				joint.Part0 = torso
+				copy.Parent = model
+			else
+				-- Parts named after limbs; a Folder of bare emitters (Love Train) goes on the torso.
+				for _, child in ipairs(copy:GetChildren()) do
+					local limb = child:IsA("BasePart") and char:FindFirstChild(child.Name)
+					if limb then
+						weldTo(child, limb)
+						child.Parent = model
+						if child.Name == "Torso" then
+							holder = child
+						end
+					end
+				end
+				if not holder then
+					holder = Instance.new("Part")
+					holder.Name, holder.Size, holder.Transparency = "Torso", torso.Size, 1
+					weldTo(holder, torso)
+					holder.Parent = model
+				end
+				for _, child in ipairs(copy:GetChildren()) do
+					if child:IsA("Attachment") or child:IsA("ParticleEmitter") then
+						child.Parent = holder
+					end
+				end
+				copy:Destroy()
+			end
+			model.Parent = char
+			AURA.worn = model
+			if holder then
+				AURA.playMusic(name, module, holder)
+			end
+		end
+
+		-- natural: the animation played to its end, so the effect sounds are left to finish.
+		local function stop(natural)
 			token += 1
 			loading = false
 			local s = session
@@ -9709,13 +10597,17 @@ end
 				return
 			end
 			session = nil
+			if natural == true then
+				AURA.give(s.name, me.Character)
+			end
 			for _, c in ipairs(s.conns) do
 				c:Disconnect()
 			end
 			for _, t in ipairs(s.tracks) do
 				pcall(function()
 					t:Stop(0.1)
-					t:Destroy()
+					-- Destroyed later: the VFX module cleans up on this track's Stopped event.
+					task.delay(1, t.Destroy, t)
 				end)
 			end
 			for i = #s.job, 1, -1 do
@@ -9728,6 +10620,9 @@ end
 				for _, p in ipairs(s.pairs) do
 					p[1].Transform = CFrame.identity
 				end
+			end
+			if s.root then
+				s.root.Anchored = s.wasAnchored
 			end
 			if s.slowed then
 				-- The same multiply / divide the game's TimesSpeed and DivideSpeed use, so running stays consistent.
@@ -9742,6 +10637,36 @@ end
 				workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
 			end
 			HUB_ENV.JSEmoteCutscene, HUB_ENV.JSEmoteBusy = nil, nil
+			task.delay(1, function() -- after the module's own cleanup
+				if not session then
+					restoreTimings()
+				end
+			end)
+			restoreLooks(s.looks)
+			task.delay(0.3, function() -- again, after the module's own cleanup has run
+				if not session then
+					restoreLooks(s.looks)
+				end
+			end)
+			if natural ~= true then
+				removeChainsaw() -- a finished emote leaves it on until the next emote or respawn
+				for sound in pairs(s.sounds) do
+					pcall(function()
+						sound:Stop()
+						sound:Destroy()
+					end)
+				end
+				if emoteSfx.cut and me.Character then
+					emoteSfx.cut(me.Character, s.name)
+				end
+				-- Also remove what earlier uses of this emote left behind. Delayed, because the module's own
+				-- cleanup runs when the track's Stopped event arrives and would bring the follower back.
+				task.delay(0.2, function()
+					if not (session and session.name == s.name) then
+						cleanLingering(s.name)
+					end
+				end)
+			end
 		end
 
 		-- Plays intro, then the looping animation if there is one.
@@ -9754,6 +10679,9 @@ end
 			s.tracks[#s.tracks + 1] = t
 			s.mine[t] = true
 			t:Play(0.1)
+			if animator ~= s.userAnimator and not set.loop then
+				s.hold[t] = true
+			end
 			if set.loop then
 				local l = animator:LoadAnimation(set.loop)
 				l.Priority, l.Looped = priority, true
@@ -9776,6 +10704,7 @@ end
 			local t = animator:LoadAnimation(animation)
 			t.Priority = Enum.AnimationPriority.Action4
 			s.tracks[#s.tracks + 1] = t
+			s.ghosts[#s.ghosts + 1] = t
 			s.mine[t] = true
 			t:Play(0, 0.001)
 			return t
@@ -9835,24 +10764,27 @@ end
 			end
 		end
 
-		----- Cutscene speed: run a private copy of the VFX module with scaled timers and tweens -----
-		local function scaledRate(s)
-			return session == s and state.emoteRate or 1 -- after a stop, pending cleanup runs at normal speed
-		end
-
-		local function warpedModule(s, module)
+		----- Cutscene speed: the private module copy runs on a clock scaled by the slider -----
+		local function buildWarped(rec, module)
 			local copy = module:Clone()
+			copy.Parent = module.Parent -- some modules require a sibling by relative path (Black Hole Spell)
 			local ok, mod = pcall(require, copy)
 			copy.Parent = nil
 			if not ok or type(mod) ~= "table" then
 				return nil
 			end
 			local TweenService = game:GetService("TweenService")
+			local function rate()
+				return session == rec.s and state.emoteRate or 1 -- after a stop, pending cleanup runs at normal speed
+			end
+			local function divisor()
+				return math.max(rate(), 0.05) -- for durations handed to code that cannot be paused
+			end
 			local function wait_(duration)
 				local left, spent = duration or 0, 0
 				repeat
 					local dt = task.wait()
-					left -= dt * scaledRate(s)
+					left -= dt * rate()
 					spent += dt
 				until left <= 0
 				return spent
@@ -9866,9 +10798,10 @@ end
 					end, ...)
 				end,
 			}, { __index = task })
-			local tweens = {
+			local swap = {}
+			swap[TweenService] = {
 				Create = function(_, inst, info, goal)
-					local r = math.max(scaledRate(s), 0.05) -- a tween cannot be paused from here
+					local r = divisor()
 					return TweenService:Create(inst, TweenInfo.new(info.Time / r, info.EasingStyle,
 						info.EasingDirection, info.RepeatCount, info.Reverses, info.DelayTime / r), goal)
 				end,
@@ -9876,23 +10809,291 @@ end
 					return TweenService:GetValue(...)
 				end,
 			}
+			-- Modules add up per-frame delta times, so every frame signal hands them a scaled one.
+			local function signal(name, dtIndex)
+				local real = RunService[name]
+				local function scaled(fn)
+					return function(...)
+						local args = table.pack(...)
+						if type(args[dtIndex]) == "number" then
+							args[dtIndex] *= rate()
+						end
+						return fn(table.unpack(args, 1, args.n))
+					end
+				end
+				return {
+					Connect = function(_, fn)
+						return real:Connect(scaled(fn))
+					end,
+					Once = function(_, fn)
+						return real:Once(scaled(fn))
+					end,
+					Wait = function()
+						local args = table.pack(real:Wait())
+						if type(args[dtIndex]) == "number" then
+							args[dtIndex] *= rate()
+						end
+						return table.unpack(args, 1, args.n)
+					end,
+				}
+			end
+			local signals = {}
+			for name, dtIndex in pairs({ Heartbeat = 1, PreSimulation = 1, PostSimulation = 1, PreRender = 1,
+				RenderStepped = 1, PreAnimation = 1, Stepped = 2 }) do
+				signals[name] = signal(name, dtIndex)
+			end
+			swap[RunService] = setmetatable(signals, { __index = function(_, key)
+				local v = RunService[key]
+				if type(v) == "function" then
+					return function(_, ...)
+						return v(RunService, ...)
+					end
+				end
+				return v
+			end })
+			local Debris = game:GetService("Debris")
+			swap[Debris] = {
+				AddItem = function(_, inst, lifetime)
+					Debris:AddItem(inst, (lifetime or 10) / divisor())
+				end,
+			}
+
+			-- The helpers below keep their own clocks, so each gets a scaled stand-in.
+			local function helper(path, build)
+				local node = RS.Modules
+				for piece in path:gmatch("[^/]+") do
+					node = node and node:FindFirstChild(piece)
+				end
+				local okReq, real = pcall(require, node)
+				if okReq and real then
+					swap[real] = build(real)
+				else
+					warn("[JumpShowdownHub] " .. path .. " not found; it will not follow the speed slider")
+				end
+			end
+			local function frameClock(step) -- step(seconds on the scaled clock) returns true when finished
+				local elapsed, conn = 0, nil
+				conn = RunService.PreRender:Connect(function(dt)
+					elapsed += dt * rate()
+					if step(elapsed) then
+						conn:Disconnect()
+					end
+				end)
+				return conn
+			end
+			helper("Player/Replication/Global/Yuki_FOV", function(real)
+				local function animate(frames, keep, offset, exitTime)
+					real.Immune = true
+					offset = offset or 0
+					local camera, conn, done, paused = workspace.CurrentCamera, nil, false, false
+					local function clean()
+						if done then
+							return
+						end
+						done = true
+						conn:Disconnect()
+						real.Immune = false
+						if not keep then
+							real.Tween(70, { (exitTime or 0.5) / divisor(), Enum.EasingStyle.Quart,
+								Enum.EasingDirection.Out })
+						end
+					end
+					camera.FieldOfView = (frames[0] or 0) + offset
+					conn = frameClock(function(elapsed)
+						local frame = math.ceil(elapsed * 60)
+						if frame >= #frames then
+							clean()
+							return true
+						end
+						if not paused and frames[frame] then
+							camera.FieldOfView = frames[frame] + offset
+						end
+					end)
+					return clean, function(value)
+						paused = value
+					end
+				end
+				return setmetatable({
+					AnimateWithMoonFile = function(file, ...)
+						return animate(require(file), ...)
+					end,
+					AnimateWithMoonFileTable = animate,
+				}, { __index = real })
+			end)
+			helper("Player/Replication/Global/MoonUtil", function(real)
+				return setmetatable({
+					AnimateValueWithMoonFileTable = function(inst, property, data, keep, offset, fps, restore)
+						local last = 0
+						for key in pairs(data) do
+							if type(key) == "number" and key > last then
+								last = key
+							end
+						end
+						local conn = frameClock(function(elapsed)
+							local frame = math.floor(elapsed * (fps or 60))
+							local value = data[math.min(frame, last)]
+							if value ~= nil then
+								pcall(function()
+									inst[property] = type(value) == "number" and value + (offset or 0) or value
+								end)
+							end
+							return frame >= last
+						end)
+						return function()
+							conn:Disconnect()
+							if not keep and restore ~= nil then
+								inst[property] = restore
+							end
+						end
+					end,
+				}, { __index = real })
+			end)
+			local function screenEffect(real)
+				return function(options, ...)
+					local r, o = divisor(), table.clone(options or {})
+					o.LifeTime = (o.LifeTime or 0.3) / r
+					for _, key in ipairs({ "TweenIn", "TweenOut" }) do
+						if o[key] then
+							local t = table.clone(o[key])
+							t[1] /= r
+							o[key] = t
+						end
+					end
+					return real(o, ...)
+				end
+			end
+			helper("Player/Replication/Global/ColorCorrection", screenEffect)
+			helper("Player/Replication/Global/Vignette2", screenEffect)
+			helper("TekrinnDialogue", function(real)
+				return setmetatable({
+					Speak = function(speaker, config, style, duration, ...)
+						local r, c = divisor(), table.clone(config or {})
+						if c.TypeSpeed then
+							c.TypeSpeed /= r
+						end
+						return real.Speak(speaker, c, style, duration and duration / r, ...)
+					end,
+				}, { __index = real })
+			end)
+
+			helper("Player/Replication/EffectUtility", function(real)
+				local TIMINGS = { "EmitDelay", "EmitDuration", "EnableDuration" }
+				local function retime(effect)
+					if typeof(effect) ~= "Instance" then
+						return
+					end
+					local r = divisor()
+					local list = effect:GetDescendants()
+					list[#list + 1] = effect
+					for _, d in ipairs(list) do
+						local saved = retimed[d]
+						if not saved and r ~= 1 then
+							saved = {}
+							for _, key in ipairs(TIMINGS) do
+								local v = d:GetAttribute(key)
+								if type(v) == "number" then
+									saved[key] = v
+								end
+							end
+							retimed[d] = next(saved) and saved or nil
+						end
+						for key, base in pairs(saved or {}) do
+							d:SetAttribute(key, base / r)
+						end
+					end
+				end
+				local function prepared(fn)
+					return function(effect, ...)
+						retime(effect)
+						return fn(effect, ...)
+					end
+				end
+				local function wrap(source, names)
+					local replaced = {}
+					for _, name in ipairs(names) do
+						if type(source[name]) == "function" then
+							replaced[name] = prepared(source[name])
+						end
+					end
+					return setmetatable(replaced, { __index = source })
+				end
+				local proxy = wrap(real, { "Emit", "EmitAttachment", "EmitEffects", "EmitEffectsOnBasePart",
+					"CloneAndEmit", "CloneAndToggle", "Toggle", "ArcEmit" })
+				rawset(proxy, "ToggleForTime", function(effect, seconds, ...)
+					retime(effect)
+					return real.ToggleForTime(effect, seconds / divisor(), ...)
+				end)
+				if real.Arc then
+					local arc = wrap(real.Arc, { "EmitAttachment", "CloneAndEmit" })
+					rawset(arc, "ToggleAttachment", function(effect, on, seconds)
+						return real.Arc.ToggleAttachment(effect, on, seconds and seconds / divisor())
+					end)
+					rawset(proxy, "Arc", arc)
+				end
+				if real.Forge then
+					rawset(proxy, "Forge", wrap(real.Forge, { "emit" }))
+				end
+				return proxy
+			end)
+
 			local seen = {}
+			-- Declared before patch: the environments it builds read both of these.
+			local scaledClock, clockWorkspace
 			local function patch(fn, source)
-				if seen[fn] or iscclosure(fn) or debug.info(fn, "s") ~= source then
+				local from = not seen[fn] and not iscclosure(fn) and debug.info(fn, "s")
+				-- the module itself, or a child module of its private copy (MeshEmit and the like)
+				if not from or (from ~= source and from:sub(1, #source + 1) ~= source .. ".") then
 					return
 				end
 				seen[fn] = true
-				setfenv(fn, setmetatable({ task = timers, wait = wait_, delay = timers.delay },
+				setfenv(fn, setmetatable({ task = timers, wait = wait_, delay = timers.delay, workspace = clockWorkspace,
+					tick = function()
+						return scaledClock("tick", tick())
+					end,
+					os = setmetatable({ clock = function()
+						return scaledClock("os", os.clock())
+					end }, { __index = os }) },
 					{ __index = getfenv(fn) }))
 				for i, value in pairs(debug.getupvalues(fn)) do
-					if value == TweenService then
-						debug.setupvalue(fn, i, tweens)
+					if swap[value] then
+						debug.setupvalue(fn, i, swap[value])
 					elseif type(value) == "function" then
 						patch(value, source)
 					end
 				end
 			end
-			local patched = pcall(function()
+			-- Link Click places every scene and the ending by server time, so it gets a clock that runs at the
+			-- slider speed. Only this module: the stand-in cannot be used as a Parent the way workspace can.
+			if module.Name == "Link Click" or module.Name == "My World" then
+				clockWorkspace = setmetatable({
+					GetServerTimeNow = function()
+						local real = workspace:GetServerTimeNow()
+						rec.clock = (rec.clock or real) + (real - (rec.real or real)) * rate()
+						rec.real = real
+						return rec.clock
+					end,
+				}, { __index = function(_, key)
+					local v = workspace[key]
+					if type(v) == "function" then
+						return function(_, ...)
+							return v(workspace, ...)
+						end
+					end
+					return v
+				end })
+			end
+			local clocks = {}
+			function scaledClock(key, real)
+				local c = clocks[key]
+				if not c then
+					c = { value = real, real = real }
+					clocks[key] = c
+				end
+				c.value += (real - c.real) * rate()
+				c.real = real
+				return c.value
+			end
+			local patched, err = pcall(function()
 				for _, fn in pairs(mod) do
 					if type(fn) == "function" then
 						patch(fn, debug.info(fn, "s"))
@@ -9900,9 +11101,25 @@ end
 				end
 			end)
 			if not patched then
-				warn("[JumpShowdownHub] cutscene timers could not be scaled for " .. module.Name)
+				warn("[JumpShowdownHub] cutscene timers could not be scaled for " .. module.Name .. ": " .. tostring(err))
 			end
 			return mod
+		end
+
+		local function warpedModule(s, module)
+			local rec = warped[module.Name]
+			if rec then
+				rec.s = s
+				rec.real = workspace:GetServerTimeNow() -- restart the scaled clock at the real time
+				rec.clock = rec.real
+				return rec.mod
+			end
+			rec = { s = s }
+			rec.mod = buildWarped(rec, module)
+			if rec.mod then
+				warped[module.Name] = rec
+			end
+			return rec.mod
 		end
 
 		-- Camera, rig and particle playback that the module spawns follows the slider too.
@@ -9920,7 +11137,7 @@ end
 				if d:IsA("Animator") and not someoneElse then
 					animators[d] = true
 				elseif d:IsA("ParticleEmitter") and textures[d.Texture] then
-					emitters[d] = d.TimeScale
+					emitters[d] = { base = d.TimeScale }
 				end
 			end)
 			s.conns[#s.conns + 1] = RunService.Heartbeat:Connect(function()
@@ -9945,8 +11162,12 @@ end
 						end
 					end
 				end
-				for emitter, base in pairs(emitters) do
-					emitter.TimeScale = math.min(base * rate, 1) -- Roblox caps particle time at 1x
+				for emitter, v in pairs(emitters) do
+					if v.set and math.abs(emitter.TimeScale - v.set) > 0.001 then
+						v.base = emitter.TimeScale -- the module changed it (slow-motion moments)
+					end
+					v.set = math.min(v.base * rate, 1) -- Roblox caps particle time at 1x
+					emitter.TimeScale = v.set
 				end
 			end)
 		end
@@ -9966,6 +11187,14 @@ end
 				warn("[JumpShowdownHub] emote VFX " .. name .. ": " .. tostring(mod))
 				return
 			end
+			if mod.FAH and session then
+				local track_ = session.ghosts[1] or session.main[session.realAnimator]
+				if track_ then
+					session.conns[#session.conns + 1] = track_:GetMarkerReachedSignal("FAH"):Connect(function()
+						mod.FAH(char)
+					end)
+				end
+			end
 			local fn = mod.Start or mod.OnStart or mod.Add or mod.MONSTER
 			if not fn then
 				return
@@ -9977,6 +11206,13 @@ end
 				end }
 			end
 			local args = { char }
+			if name == "Equivalent Exchange" and session then
+				local handle = Instance.new("Folder")
+				handle.Name = "JSHubVfxHandle"
+				handle.Parent = char
+				session.job[#session.job + 1] = handle
+				args = { handle }
+			end
 			local ids = {}
 			local list = friendList()
 			for i = 1, math.min(4, #list) do
@@ -9985,8 +11221,16 @@ end
 			if #ids == 0 then
 				ids[1] = me.UserId
 			end
-			if name == "Final Matchup" then
-				args = { char, partner, {} }
+			if name == "Chainsaw Heart" then
+				args = { char, partner } -- partner is the welded chainsaw here
+			elseif name == "Final Matchup" then
+				-- The server normally names three extra players; without them the module errors and spawns none.
+				local cast, first = {}, #list > 0 and math.random(#list) or 0
+				for i, role in ipairs({ "Nagi", "Isagi", "Barou" }) do
+					local f = list[(first + i - 2) % math.max(#list, 1) + 1]
+					cast[role] = { Id = f and f.Id or me.UserId, Username = f and f.Username or role }
+				end
+				args = { char, partner, cast }
 			elseif VICTIM[name] then
 				args = { char, partner }
 			elseif name == "Link Click" or name == "My World" then
@@ -10052,7 +11296,7 @@ end
 			end
 			for _, root in ipairs({ workspace, SoundService, PlayerGui }) do
 				s.conns[#s.conns + 1] = root.DescendantAdded:Connect(function(d)
-					if d:IsA("Sound") and ids[d.SoundId] then
+					if d:IsA("Sound") and ids[d.SoundId] and not s.sounds[d] then
 						s.sounds[d] = d.PlaybackSpeed
 					end
 				end)
@@ -10062,7 +11306,7 @@ end
 		local function applyRate(s)
 			local rate = state.emoteRate
 			for _, t in ipairs(s.tracks) do
-				if t.IsPlaying and math.abs(t.Speed - rate) > 0.001 then
+				if t.IsPlaying and not s.held[t] and math.abs(t.Speed - rate) > 0.001 then
 					t:AdjustSpeed(rate)
 				end
 			end
@@ -10071,7 +11315,337 @@ end
 			end
 		end
 
-		local function start()
+		-- Cutscenes that outlast the body animation: seconds (at 1x) before the emote may end.
+		local MODULE_END = { ["Link Click"] = 47.2 }
+
+		-- These modules ship a sound they never play; in a real emote the server starts it.
+		local MODULE_SFX = { ["Chainsaw Heart"] = "SFX", ["Love Train"] = "SFX", ["Promised Ring"] = "SFX" }
+
+		local function playModuleSfx(s, name, char)
+			local module = MODULE_SFX[name] and VFX:FindFirstChild(name)
+			local template = module and module:FindFirstChild(MODULE_SFX[name])
+			local torso = char:FindFirstChild("Torso")
+			if not (template and torso) then
+				return
+			end
+			local sound = template:Clone()
+			sound.SoundGroup = SoundService:FindFirstChild(template:GetAttribute("SoundGroup") or "Emotes")
+			s.sounds[sound] = sound.PlaybackSpeed
+			sound.PlaybackSpeed *= state.emoteRate
+			sound.Parent = torso
+			sound.Ended:Once(function()
+				sound:Destroy()
+			end)
+			sound:Play()
+		end
+
+		-- Climax Jumping: the server welds this prop to you (the Start clip animates HumanoidRootPart > Main).
+		local function wearClimaxProp(char, root, job)
+			local module = VFX:FindFirstChild("Climax Jumping")
+			local folder = module and module:FindFirstChild("Parts")
+			local template = folder and folder:FindFirstChild("jimpeestuff")
+			local model = template and template:Clone()
+			local joint = model and model:FindFirstChild("M6D")
+			if not joint then
+				warn("[JumpShowdownHub] Climax Jumping: jimpeestuff prop not found")
+				return
+			end
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("BasePart") then
+					d.CanCollide, d.CanTouch, d.CanQuery, d.Massless, d.Anchored = false, false, false, true, false
+				end
+			end
+			joint.Part0 = root
+			model.Parent = char
+			job[#job + 1] = model
+		end
+
+		-- Love Train waits for a stand named D4C and Heian Awakening looks for Kamutoke: the server adds both.
+		-- Where they attach (root to root, right arm) is an assumption; compare with a real emote.
+		local function wearEmoteProp(name, char, root, job)
+			local module = VFX:FindFirstChild(name)
+			if name == "Love Train" and not char:FindFirstChild("D4C") then
+				local template = module and module:FindFirstChild("Stand")
+				local model = template and template:Clone()
+				local standRoot = model and model:FindFirstChild("HumanoidRootPart")
+				if not standRoot then
+					warn("[JumpShowdownHub] Love Train: stand model not found")
+					return
+				end
+				model.Name = "D4C"
+				for _, d in ipairs(model:GetDescendants()) do
+					if d:IsA("BasePart") then
+						d.CanCollide, d.CanTouch, d.CanQuery, d.Massless, d.Anchored = false, false, false, true, false
+					end
+				end
+				standRoot.CFrame = root.CFrame
+				local weld = Instance.new("Weld")
+				weld.Part0, weld.Part1, weld.Parent = root, standRoot, standRoot
+				model.Parent = char
+				job[#job + 1] = model
+			elseif name == "Heian Awakening" and not char:FindFirstChild("Kamutoke", true) then
+				local folder = module and module:FindFirstChild("Parts")
+				local template = folder and folder:FindFirstChild("Kamutoke")
+				local arm = char:FindFirstChild("Right Arm")
+				local model = template and template:Clone()
+				local joint = model and model:FindFirstChild("M6D", true)
+				if not (joint and arm) then
+					warn("[JumpShowdownHub] Heian Awakening: Kamutoke prop not found")
+					return
+				end
+				for _, d in ipairs(model:GetDescendants()) do
+					if d:IsA("BasePart") then
+						d.CanCollide, d.CanTouch, d.CanQuery, d.Massless, d.Anchored = false, false, false, true, false
+					end
+				end
+				joint.Part0 = arm
+				model.Parent = char
+				job[#job + 1] = model
+			end
+		end
+
+		----- Props the clips animate but no module builds: the server welds them, so build them from game assets -----
+		local PROP = { hands = {} }
+
+		-- side -> the name this emote's clips give that hand's root part (nil side: no articulated hand)
+		function PROP.handNames(name)
+			if PROP.hands[name] then
+				return PROP.hands[name]
+			end
+			local found, complete, emote = {}, true, Anims:FindFirstChild(name)
+			local list = not emote and {} or emote:IsA("Animation") and { emote } or emote:GetDescendants()
+			for _, a in ipairs(list) do
+				if a:IsA("Animation") and a.Name ~= "Camera" then
+					local ok, clip = pcall(function()
+						return game:GetService("AnimationClipProvider"):GetAnimationClipAsync(a.AnimationId)
+					end)
+					complete = complete and ok
+					for _, pose in ipairs(ok and clip:GetDescendants() or {}) do
+						local side = pose.Name == "Hand.L" and "Left" or pose.Name == "Hand.R" and "Right"
+						local rootPose = side and pose:IsA("Pose") and pose.Parent
+						if rootPose and rootPose:IsA("Pose") and rootPose.Name ~= side .. " Arm" then
+							found[side] = rootPose.Name
+						end
+					end
+				end
+			end
+			if complete then
+				PROP.hands[name] = found
+			end
+			return found
+		end
+
+		local function wrapProp(char, job)
+			local model = Instance.new("Model")
+			model.Name = "JSHubProp"
+			job[#job + 1] = model
+			return model
+		end
+
+		local function looseAll(inst)
+			local list = inst:GetDescendants()
+			list[#list + 1] = inst
+			for _, d in ipairs(list) do
+				if d:IsA("BasePart") then
+					d.Anchored, d.CanCollide, d.CanTouch, d.CanQuery, d.Massless = false, false, false, false, true
+				end
+			end
+		end
+
+		-- Promised Ring's hand rigs, on either character. Its own module builds them for itself.
+		function PROP.giveHands(char, names, job)
+			local module = VFX:FindFirstChild("Promised Ring")
+			local parts = module and module:FindFirstChild("Parts")
+			for side, rootName in pairs(names) do
+				local template = parts and parts:FindFirstChild(side .. "Hand")
+				local arm = char:FindFirstChild(side .. " Arm")
+				local hand = template and arm and template:Clone()
+				local weld = hand and hand:FindFirstChild("Weld")
+				if weld and weld.Part1 then
+					looseAll(hand)
+					for _, d in ipairs(hand:GetChildren()) do
+						if d:IsA("BasePart") then
+							d.Color = arm.Color
+						end
+					end
+					weld.Part1.Name = rootName
+					weld.Part0 = arm
+					local model = wrapProp(char, job)
+					hand.Parent = model
+					model.Parent = char
+				else
+					warn("[JumpShowdownHub] " .. side .. " hand model not found")
+				end
+			end
+		end
+
+		-- Promised Ring's module welds its hands with the root still called "left" / "right".
+		function PROP.renameHands(s, char, names)
+			local function rename(child)
+				local side = child.Name == "LeftHand" and "Left" or child.Name == "RightHand" and "Right"
+				local weld = side and child:FindFirstChild("Weld")
+				if weld and weld.Part1 and names[side] then
+					weld.Part1.Name = names[side]
+				end
+			end
+			s.conns[#s.conns + 1] = char.ChildAdded:Connect(rename)
+		end
+
+		function PROP.wear(s, name, char, root)
+			local torso, leftArm = char:FindFirstChild("Torso"), char:FindFirstChild("Left Arm")
+			local module = VFX:FindFirstChild(name == "Motivated" and "Judgement Cut End" or name)
+			local parts = module and module:FindFirstChild("Parts")
+			if not (parts and torso and leftArm) then
+				return
+			end
+			if name == "Vollstandig" then
+				local template = parts:FindFirstChild("Quincy cross")
+				local cross = template and template:Clone()
+				local joint = cross and cross:FindFirstChild("Quincy cross")
+				if joint then
+					looseAll(cross)
+					joint.Part0 = leftArm
+					local model = wrapProp(char, s.job)
+					cross.Parent = model
+					model.Parent = char
+				end
+			elseif name == "Motivated" then
+				-- Judgement Cut End's sword: same part names as this clip animates. A stand-in, not confirmed.
+				local template = parts:FindFirstChild("Sword")
+				local sword = template and template:Clone()
+				if sword and sword:FindFirstChild("SwordGrip") and sword:FindFirstChild("SheatheGrip") then
+					looseAll(sword)
+					sword.SwordGrip.Part0, sword.SheatheGrip.Part0 = root, root
+					local model = wrapProp(char, s.job)
+					sword.Parent = model
+					model.Parent = char
+				end
+			elseif name == "Heian Awakening" then -- the second pair of arms, with their own two clips
+				local template = parts:FindFirstChild("HeianEmoteArms")
+				local arms = template and template:Clone()
+				local join = arms and arms:FindFirstChild("Torso") and arms.Torso:FindFirstChild("Join")
+				local controller = arms and arms:FindFirstChildOfClass("AnimationController")
+				local animator = controller and controller:FindFirstChildOfClass("Animator")
+				local intro, loop = arms and arms:FindFirstChild("Arms"), arms and arms:FindFirstChild("Loop")
+				if not (join and animator and intro and loop) then
+					warn("[JumpShowdownHub] Heian Awakening: extra arms not found")
+					return
+				end
+				looseAll(arms)
+				local shirt = char:FindFirstChildOfClass("Shirt")
+				for _, d in ipairs(arms:GetDescendants()) do
+					if d:IsA("BasePart") and (d.Name == "Left Arm" or d.Name == "Right Arm") then
+						d.Color = leftArm.Color
+					elseif d:IsA("Decal") and shirt then
+						d.Texture = shirt.ShirtTemplate
+					end
+				end
+				join.Part0 = torso
+				arms.Name = "JSHubProp"
+				arms.Parent = char
+				s.job[#s.job + 1] = arms
+				local first, after = animator:LoadAnimation(intro), animator:LoadAnimation(loop)
+				first.Looped, after.Looped = false, true
+				first.Priority, after.Priority = Enum.AnimationPriority.Action, Enum.AnimationPriority.Action
+				s.tracks[#s.tracks + 1] = first
+				s.tracks[#s.tracks + 1] = after
+				s.conns[#s.conns + 1] = first.Stopped:Connect(function()
+					if session == s then
+						after:Play(0.1)
+					end
+				end)
+				first:Play(0.1)
+			end
+		end
+
+		----- Games the server normally runs: every outcome is picked here with equal chance -----
+		local function runGame(s, name, char, partner, partnerAnimator)
+			local folder, module = Anims:FindFirstChild(name), VFX:FindFirstChild(name)
+			local okReq, mod = pcall(require, module)
+			if not (folder and okReq and partner) then
+				warn("[JumpShowdownHub] " .. name .. ": animations, module or opponent missing")
+				return
+			end
+			s.game = true -- the game ends the emote itself, not the first clip that finishes
+			local function pause(seconds) -- false once this emote is over
+				task.wait(seconds / math.max(state.emoteRate, 0.05))
+				return session == s
+			end
+			local function move(animator, clip)
+				local a = animator and anim(folder, clip)
+				if not a then
+					return
+				end
+				local t = animator:LoadAnimation(a)
+				t.Priority, t.Looped = Enum.AnimationPriority.Action4, false
+				s.tracks[#s.tracks + 1] = t
+				s.mine[t] = true
+				t:Play(0.1)
+				return t
+			end
+
+			task.spawn(function()
+				if name == "Rock Paper Scissors" then
+					if not pause(1.5) then
+						return
+					end
+					-- Assumed clip order: 1 rock, 2 paper, 3 scissors. Swap the clips here if the hands disagree.
+					local mine, theirs = math.random(3), math.random(3)
+					for _, t in ipairs(s.tracks) do
+						t:Stop(0.1)
+					end
+					move(s.userAnimator, tostring(mine))
+					move(partnerAnimator, tostring(theirs))
+					if not pause(0.5) then
+						return
+					end
+					if mine ~= theirs then
+						local won = (mine - theirs) % 3 == 1
+						pcall(mod.Result, won and char or partner, won and partner or char)
+					end
+					if pause(2) then
+						stop(true)
+					end
+					return
+				end
+
+				-- UNO: each turn is draw, place or win, one in three each. The card pile is an invisible stand-in.
+				local root = char:FindFirstChild("HumanoidRootPart")
+				local function pile(side)
+					local part = Instance.new("Part")
+					part.Name, part.Size, part.Transparency = "JSHubUnoPile", Vector3.new(1, 0.2, 1.4), 1
+					part.Anchored, part.CanCollide, part.CanTouch, part.CanQuery = true, false, false, false
+					part.CFrame = root.CFrame * CFrame.new(side, -1, -1.5)
+					part.Parent = workspace
+					s.job[#s.job + 1] = part
+					return part
+				end
+				local deck = { TopDeck = pile(-0.7), DrawPile = pile(0.7) }
+				local turns = { { char, s.userAnimator }, { partner, partnerAnimator } }
+				local turn = 1
+				while pause(1.5) do
+					local body, animator = turns[turn][1], turns[turn][2]
+					local choice = ({ "Draw", "Place", "Win" })[math.random(3)]
+					move(animator, choice)
+					if choice == "Draw" then
+						task.spawn(pcall, mod.GrabCard, body, deck, false)
+					else
+						task.spawn(pcall, mod.PlaceCard, body, deck)
+						if choice == "Win" then
+							pcall(mod.Confetti, body)
+							if pause(3) then
+								stop(true)
+							end
+							return
+						end
+					end
+					turn = 3 - turn
+				end
+			end)
+		end
+
+		local start
+		function start()
 			local name = state.emoteName
 			local p = plan(name)
 			local char = me.Character
@@ -10083,6 +11657,7 @@ end
 				return
 			end
 			stop()
+			removeChainsaw()
 			local mineToken = token
 			loading = true
 			local partners, friendId = {}, nil
@@ -10099,17 +11674,72 @@ end
 					friendId = friendId or id
 				end
 			end
+			local handNames = PROP.handNames(name) -- yields the first time
+			if token ~= mineToken or me.Character ~= char then
+				for _, entry in ipairs(partners) do
+					entry.model:Destroy()
+				end
+				return
+			end
+			if not preloaded[name] then
+				local done = false
+				task.spawn(function()
+					preloadEmote(name)
+					done = true
+				end)
+				local deadline = os.clock() + 4 -- never hold an emote back longer than this
+				while not done and os.clock() < deadline do
+					task.wait()
+				end
+				if token ~= mineToken or me.Character ~= char then
+					for _, entry in ipairs(partners) do
+						entry.model:Destroy()
+					end
+					return
+				end
+			end
 			loading = false
-			local s = { name = name, sounds = {}, conns = {}, tracks = {}, job = {}, mine = {}, main = {}, before = {},
-				hum = hum, health = hum.Health, realAnimator = animator }
+			local s = { name = name, hold = {}, held = {}, started = {}, sounds = {}, conns = {}, tracks = {}, ghosts = {}, job = {}, mine = {}, main = {}, before = {},
+				hum = hum, health = hum.Health, realAnimator = animator, looks = saveLooks(char), age = 0 }
 			for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
 				s.before[t] = true
 			end
 			session = s
+			if name == "The Final Showdown" then
+				s.conns[#s.conns + 1] = PlayerGui.ChildAdded:Connect(function(gui)
+					if gui.Name == "BlackScreen" then
+						-- How long the real game holds the black screen is not known; 2 s is an estimate.
+						task.delay(2 / math.max(state.emoteRate, 0.05), function()
+							if session == s then
+								stop(true)
+							end
+						end)
+					end
+				end)
+			end
+			-- Cutscene clips push the torso under the floor; a colliding, free body gets flung by that.
+			if state.emoteCancel and not AUTO_MOVE[name] then
+				s.root, s.wasAnchored = root, root.Anchored
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.Anchored = true
+			end
+			s.conns[#s.conns + 1] = RunService.Stepped:Connect(function()
+				for _, limbName in ipairs({ "Torso", "Head" }) do
+					local limb = char:FindFirstChild(limbName)
+					if limb then
+						limb.CanCollide = false -- the Humanoid turns it back on by itself afterwards
+					end
+				end
+			end)
+			applyHitEffect(name, char)
+			if emoteSfx.allow then
+				emoteSfx.allow(char, name)
+			end
 
 			s.userAnimator = animator
 			if state.emoteLocal then
 				s.shadow, s.userAnimator, s.pairs = buildShadow(char)
+				followRigJoints(s, char)
 				s.conns[#s.conns + 1] = RunService.PreSimulation:Connect(function()
 					for _, pair in ipairs(s.pairs) do
 						pair[1].Transform = pair[2].Transform
@@ -10142,9 +11772,9 @@ end
 				if state.emoteLocal and p.user.intro then
 					ghost(s, animator, p.user.intro)
 				end
-				for _, n in ipairs({ "Keyframeless", "Start", "User" }) do
+				for _, n in ipairs({ "Keyframeless", "Start", "User", "Loop" }) do
 					local a = p.folder and anim(p.folder, n)
-					if a and a ~= p.user.intro then
+					if a and a ~= p.user.intro and not (p.ownBody and n == "User") then
 						ghost(s, animator, a)
 					end
 				end
@@ -10158,9 +11788,7 @@ end
 				if p.waiting then
 					-- While waiting, the partner stands in front, facing you. On join it takes the recorded real
 					-- placement if one was seen, else an estimate (3 studs in front, facing you).
-					local seen = learned["_place_" .. name]
-					entry.joined = (seen and CFrame.new(seen.x, 0, seen.z) * CFrame.Angles(0, seen.yaw, 0) or FACING)
-						* CFrame.new((i - 1) * 3, 0, 0)
+					entry.joined = FACING * CFrame.new((i - 1) * 3, 0, 0)
 					offset = waits and CFrame.new((i - 1) * 3, 0, -5) * CFrame.Angles(0, math.pi, 0) or entry.joined
 				end
 				entry.offset = offset
@@ -10220,14 +11848,37 @@ end
 				startSound()
 			end
 			addProps(name, char, s.job)
+			if name == "Promised Ring" then
+				PROP.renameHands(s, char, handNames)
+			elseif not props[name] then
+				PROP.giveHands(char, handNames, s.job)
+			end
+			for _, entry in ipairs(partners) do
+				PROP.giveHands(entry.model, handNames, s.job)
+			end
+			PROP.wear(s, name, char, root)
+			playModuleSfx(s, name, char)
+			wearEmoteProp(name, char, root, s.job)
+			if name == "Climax Jumping" then
+				if not char:FindFirstChild("jimpeestuff") then -- a learned prop may already be on
+					wearClimaxProp(char, root, s.job)
+				end
+			end
 			if name == "Shadowbox" then
 				runShadowbox(s, firstPartnerAnimator)
+			elseif name == "Chainsaw Heart" then
+				local chainsaw = wearChainsaw(char)
+				if chainsaw then
+					runVfx(name, char, chainsaw, friendId)
+				end
+			elseif name == "UNO" or name == "Rock Paper Scissors" then
+				runGame(s, name, char, firstPartner, firstPartnerAnimator)
 			elseif not VICTIM[name] or firstPartner then
 				runVfx(name, char, firstPartner, friendId)
 			end
 
 			local mover
-			local motion = learned[name] or AUTO_MOVE[name]
+			local motion = AUTO_MOVE[name] -- built in, so it is the same for everyone running the script
 			if state.emoteCancel then
 				local combat = getCombat()
 				if combat and type(combat.SpeedMultiplier) == "number" then
@@ -10245,8 +11896,13 @@ end
 				end
 			end
 
-			s.conns[#s.conns + 1] = RunService.Heartbeat:Connect(function()
+			s.conns[#s.conns + 1] = RunService.Heartbeat:Connect(function(dt)
 				if session ~= s then
+					return
+				end
+				s.age += dt * state.emoteRate
+				if p.seconds and (p.once or state.emoteCancel) and s.age >= p.seconds then
+					stop(true)
 					return
 				end
 				if me.Character ~= char or hum.Health <= 0 then
@@ -10255,10 +11911,12 @@ end
 				end
 				local why = interrupted(s)
 				if why then
+					warn("[JumpShowdownHub] " .. name .. " cancelled: " .. why)
 					stop()
 					return
 				end
 				applyRate(s)
+				holdEnds(s, dt)
 				if mover and mover.Parent then
 					mover.Velocity = root.CFrame:VectorToWorldSpace(Vector3.new(motion.x, 0, motion.z)) * state.emoteRate
 				end
@@ -10268,9 +11926,30 @@ end
 				end
 				local current = s.main[s.userAnimator]
 				-- An ended intro that has a loop is handed over by its Stopped connection.
-				if current and not current.IsPlaying and not (p.user.loop and current == main) then
+				if not s.game and current and not current.IsPlaying and not (p.user.loop and current == main) then
+					-- The cutscene follows the clips on the real Animator, which can outlast your own pose.
+					if MODULE_END[name] and state.emoteCutscene and s.age < MODULE_END[name] then
+						return
+					end
+					for _, t in ipairs(s.ghosts) do
+						if t.IsPlaying and not t.Looped and state.emoteCancel then
+							return
+						end
+					end
 					if state.emoteCancel then
-						stop()
+						stop(true)
+					elseif #s.ghosts > 0 or next(s.hold) then
+						-- Effects, cutscene and partners end with the first pass, so replay the whole emote.
+						if not s.restarting then
+							s.restarting = true
+							AURA.give(s.name, char) -- the first pass is over
+							task.defer(function()
+								if session == s then
+									state.emoteName = s.name
+									start()
+								end
+							end)
+						end
 					else
 						current:Play(0.1) -- play no matter what, until Stop
 					end
@@ -10279,15 +11958,31 @@ end
 			-- Real emotes end when you jump (checked in place version 11161); walking does not end them.
 			s.conns[#s.conns + 1] = UIS.JumpRequest:Connect(function()
 				if session == s and state.emoteCancel and name ~= "Shadowbox" then
+					warn("[JumpShowdownHub] " .. name .. " cancelled: jump")
 					stop()
 				end
 			end)
 			s.conns[#s.conns + 1] = UIS.InputBegan:Connect(function(input, processed)
 				if not processed and state.emoteCancel and CANCEL_KEYS[input.KeyCode] and name ~= "Shadowbox" then
+					warn("[JumpShowdownHub] " .. name .. " cancelled: key " .. input.KeyCode.Name)
 					stop()
 				end
 			end)
 		end
+
+		-- Fetch the partner model and the effect assets in the background, so a first use is not late.
+		task.spawn(function()
+			warmPartner()
+			for _, name in ipairs(names) do
+				if SCRIPT_DESTROYED then
+					return
+				end
+				if VFX:FindFirstChild(name) then
+					preloadEmote(name)
+					task.wait(0.5)
+				end
+			end
+		end)
 
 		----- Learner: watches real emotes (yours and other players') for speed and body props -----
 		do
@@ -10376,8 +12071,62 @@ end
 		end
 
 		----- Game emote wheel: list every emote; the ones you do not own stay client-side -----
+		-- Finding the game's emote wheel object means searching the whole Lua heap (about 34 ms with getgc here,
+		-- a visible stutter). Both users share this: the result is kept, and failed searches back off to 10 s.
+		do
+			local cache = setmetatable({}, { __mode = "k" }) -- Emotes2 gui -> { list, nextAt, delay }
+			local function alive(ui, gui)
+				local ok, result = pcall(function()
+					local first = ui.Slots and ui.Slots["1"]
+					return ui.GUI == gui and first ~= nil and first:IsDescendantOf(gui)
+				end)
+				return ok and result
+			end
+			local function search()
+				if type(filtergc) == "function" then
+					local ok, found = pcall(filtergc, "table", { Keys = { "EmoteData", "SlotTracks", "Slots" } }, false)
+					if ok and type(found) == "table" then
+						return found
+					end
+				end
+				local found = {}
+				for _, o in ipairs(getgc(true)) do
+					if type(o) == "table" and rawget(o, "EmoteData") and rawget(o, "SlotTracks") and rawget(o, "Slots") then
+						found[#found + 1] = o
+					end
+				end
+				return found
+			end
+			HUB_ENV.JSFindEmoteWheels = function(gui)
+				if not gui then
+					return search()
+				end
+				local entry = cache[gui]
+				if not entry then
+					entry = { list = {}, nextAt = 0, delay = 1 }
+					cache[gui] = entry
+				end
+				for _, ui in ipairs(entry.list) do
+					if alive(ui, gui) then
+						return entry.list
+					end
+				end
+				if os.clock() < entry.nextAt then
+					return {}
+				end
+				entry.list = search()
+				local good = false
+				for _, ui in ipairs(entry.list) do
+					good = good or alive(ui, gui)
+				end
+				entry.delay = good and 1 or math.min(entry.delay * 2, 10)
+				entry.nextAt = os.clock() + entry.delay
+				return entry.list
+			end
+		end
+
 		local wheel = { hooked = {}, on = false }
-		local METHODS = { "RefreshSwap", "RenderSlot", "LeaveSlot", "GetCurrentSlots", "ChangeFocusedEmoteSlot",
+		local METHODS = { "RefreshSwap", "RenderSlot", "LeaveSlot",
 			"PressedSlotWithEmote", "Create" }
 
 		local function isLocal(ui, name)
@@ -10408,22 +12157,12 @@ end
 		end
 
 		local function hookWheel(ui)
-			local rec = { original = {}, slots = {} } -- slots: "page/slot" -> local emote name
+			local rec = { original = {} }
 			wheel.hooked[ui] = rec
 			local original = {}
 			for _, m in ipairs(METHODS) do
 				rec.original[m] = rawget(ui, m)
 				original[m] = ui[m]
-			end
-			ui.GetCurrentSlots = function(self)
-				local slots = original.GetCurrentSlots(self)
-				for slot in pairs(self.Slots) do
-					local name = rec.slots[tostring(self.CurrentPage) .. "/" .. tostring(slot)]
-					if name then
-						slots[slot] = name
-					end
-				end
-				return slots
 			end
 			ui.RenderSlot = function(self, slot, name)
 				original.RenderSlot(self, slot, name)
@@ -10454,20 +12193,6 @@ end
 				local text = self.Swap.Body.Footer.Unlocks.Contents.Text
 				text.Text = text.Text:gsub("^%d+", tostring(owned))
 			end
-			ui.ChangeFocusedEmoteSlot = function(self, name)
-				local slot = self.FocusingOnSlot
-				if slot == nil then
-					return
-				end
-				local key = tostring(self.CurrentPage) .. "/" .. tostring(slot)
-				if not isLocal(self, name) then
-					rec.slots[key] = nil
-					return original.ChangeFocusedEmoteSlot(self, name)
-				end
-				rec.slots[key] = name -- never sent to the server
-				self:RenderSlot(slot, name)
-				self:CloseSwap()
-			end
 			ui.PressedSlotWithEmote = function(self, slot)
 				local name = self:GetCurrentSlots()[slot]
 				if not (name and isLocal(self, name)) then
@@ -10478,12 +12203,10 @@ end
 					self.GUI.Enabled = false
 					return
 				end
-				local same = session and session.name == name
+				-- Picking the running emote again restarts it: stop() clears the old effects first.
 				stop()
-				if not same then
-					state.emoteName = name
-					task.spawn(start)
-				end
+				state.emoteName = name
+				task.spawn(start)
 				self:Toggle()
 			end
 			ui.Create = function(self, name, new)
@@ -10496,7 +12219,7 @@ end
 
 		local function fillWheel()
 			local found = 0
-			for _, o in ipairs(getgc(true)) do
+			for _, o in ipairs(HUB_ENV.JSFindEmoteWheels(PlayerGui:FindFirstChild("Emotes2"))) do
 				if type(o) == "table" and rawget(o, "EmoteData") and rawget(o, "SlotTracks") and rawget(o, "Slots") then
 					found += 1
 					if not wheel.hooked[o] then
@@ -10526,14 +12249,6 @@ end
 							ui.EmoteData[name] = nil
 						end
 					end
-					local slots = ui:GetCurrentSlots()
-					for key in pairs(rec.slots) do
-						local page, slot = key:match("^(.-)/(.+)$")
-						if page == tostring(ui.CurrentPage) then
-							slots[slot] = "None"
-							slots[tonumber(slot) or slot] = nil
-						end
-					end
 					for _, inst in ipairs(ui.GUI:GetDescendants()) do
 						if inst.Name == "JSHubLocalTag" then
 							inst:Destroy()
@@ -10546,12 +12261,463 @@ end
 			table.clear(wheel.hooked)
 		end
 
+		-- Filled on execute, and again whenever the game rebuilds its wheel object.
+		local function autoFillWheel()
+			if type(getgc) ~= "function" then
+				warn("[JumpShowdownHub] getgc is missing; emotes were not added to the wheel.")
+				return
+			end
+			wheel.on = true
+			task.spawn(function()
+				while wheel.on do
+					local gui = PlayerGui:FindFirstChild("Emotes2")
+					local live = false
+					for ui in pairs(wheel.hooked) do
+						live = live or (gui ~= nil and ui.GUI == gui)
+					end
+					if gui and not live then
+						local ok, err = pcall(fillWheel)
+						if not ok then
+							warn("[JumpShowdownHub] emote wheel: " .. tostring(err))
+						end
+					end
+					task.wait(2)
+				end
+			end)
+		end
+
 		----- Emote volume (owned and local emotes) and the sliders on the game's emote screen -----
 		state.emoteVolume = 1
 		do
 			local volumes = setmetatable({}, { __mode = "k" }) -- sound -> { base, set }
 			local rows, panel, dragging = {}, nil, nil
-			local SLIDERS = { { "emoteRate", "Speed (local emotes)" }, { "emoteVolume", "Volume" } }
+			local TweenService = game:GetService("TweenService")
+			-- The wheel itself opens and closes in 0.35 s (Emotes2 module); the panel leaves much faster.
+			local SHOW_INFO = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+			local HIDE_INFO = TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			local shown, panelTween = false, nil
+			local SLIDERS = {
+				{ "emoteRate", "Speed", min = 0, max = 10, step = 0.05, format = "%.2fx" },
+				{ "emoteVolume", "Volume", min = 0, max = 10, step = 0.05, format = "%.2fx" },
+				{ "emoteSlots", "Wheel slots", min = 2, max = 100, step = 1, format = "%d" },
+			}
+			local CHECKS = { { "emoteLocal", "Fully local" }, { "emoteCancel", "Cancelable" },
+				{ "emoteCutscene", "Cutscenes" } }
+			local checkRows = {}
+
+			-- Panel position: top-centre of the panel as a fraction of the screen, so it survives a resize.
+			local drag = { file = "JSHub_emote_panel.txt", controls = {}, x = 0.5, y = 0.053 }
+			state.emoteSlots = 4
+			pcall(function()
+				if isfile and isfile(drag.file) then
+					local saved = game:GetService("HttpService"):JSONDecode(readfile(drag.file))
+					local x, y = tonumber(saved.x), tonumber(saved.y)
+					if x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+						-- Files from before the panel was centred keep only their height.
+						drag.x, drag.y = saved.v == 2 and x or 0.5, y
+					end
+					local slots = tonumber(saved.slots)
+					if slots and slots >= 2 and slots <= 100 then
+						state.emoteSlots = math.floor(slots)
+					end
+				end
+			end)
+			drag.curX, drag.curY = drag.x, drag.y
+			drag.savedX, drag.savedY, drag.savedSlots = drag.x, drag.y, state.emoteSlots
+
+			function drag.stop()
+				drag.from = nil
+				if writefile and (drag.x ~= drag.savedX or drag.y ~= drag.savedY
+					or state.emoteSlots ~= drag.savedSlots) then
+					local ok = pcall(writefile, drag.file,
+						game:GetService("HttpService"):JSONEncode({ v = 2, x = drag.x, y = drag.y, slots = state.emoteSlots }))
+					if ok then
+						drag.savedX, drag.savedY, drag.savedSlots = drag.x, drag.y, state.emoteSlots
+					end
+				end
+			end
+
+			function drag.start(input)
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1
+					and input.UserInputType ~= Enum.UserInputType.Touch then
+					return
+				end
+				-- The panel also receives clicks meant for its sliders, boxes and switches.
+				for _, c in ipairs(drag.controls) do
+					local p, size = c.AbsolutePosition, c.AbsoluteSize
+					local x, y = input.Position.X, input.Position.Y
+					if x >= p.X - 4 and x <= p.X + size.X + 4 and y >= p.Y - 4 and y <= p.Y + size.Y + 4 then
+						return
+					end
+				end
+				drag.from = { mouse = input.Position, x = drag.x, y = drag.y }
+			end
+
+			function drag.move(input)
+				local gui = panel and panel.Parent
+				if not (drag.from and gui) then
+					return
+				end
+				local screen = gui.AbsoluteSize
+				local delta = input.Position - drag.from.mouse
+				local half = panel.AbsoluteSize.X / 2 / math.max(screen.X, 1)
+				local tall = panel.AbsoluteSize.Y / math.max(screen.Y, 1)
+				drag.x = math.clamp(drag.from.x + delta.X / math.max(screen.X, 1), half, math.max(half, 1 - half))
+				drag.y = math.clamp(drag.from.y + delta.Y / math.max(screen.Y, 1), 0, math.max(0, 1 - tall))
+			end
+
+			-- Eases toward the cursor; the small slide on open/close follows the fade.
+			function drag.render(dt)
+				local alpha = 1 - math.exp(-18 * dt)
+				drag.curX += (drag.x - drag.curX) * alpha
+				drag.curY += (drag.y - drag.curY) * alpha
+				panel.Position = UDim2.new(drag.curX, 0, drag.curY, panel.GroupTransparency * 16)
+			end
+
+			local function wheelPages(getCount, player)
+				local Http = game:GetService("HttpService")
+				local FILE, OLD_FILE = "JSHub_emote_pages.txt", "JSHub_emote_slots.txt"
+				local PER_PAGE = 10
+				local saved, rec, nextScan = {}, nil, 0 -- position counted over all pages -> emote
+
+				pcall(function()
+					if isfile and isfile(FILE) then
+						for k, v in pairs(Http:JSONDecode(readfile(FILE))) do
+							if type(k) == "string" and type(v) == "string" then
+								saved[k] = v
+							end
+						end
+					elseif isfile and isfile(OLD_FILE) then
+						-- Old keys were "page/slot"; only the first page maps onto positions without guessing.
+						for k, v in pairs(Http:JSONDecode(readfile(OLD_FILE))) do
+							local slot = type(k) == "string" and k:match("^1/(%d+)$")
+							if slot and type(v) == "string" then
+								saved[slot] = v
+							end
+						end
+					end
+				end)
+
+				local function total()
+					return math.clamp(math.floor(getCount()), 2, 100)
+				end
+
+				-- Full pages of 10; a page is never left with a single slot (11 -> 9 + 2).
+				local function pageSizes(count)
+					local sizes = {}
+					for left = count, 1, -PER_PAGE do
+						sizes[#sizes + 1] = math.min(left, PER_PAGE)
+					end
+					if #sizes > 1 and sizes[#sizes] == 1 then
+						sizes[#sizes - 1] -= 1
+						sizes[#sizes] = 2
+					end
+					return sizes
+				end
+
+				local function offset()
+					local sizes, sum = pageSizes(total()), 0
+					for i = 1, math.min(rec.page, #sizes) - 1 do
+						sum += sizes[i]
+					end
+					return sum
+				end
+
+				local function native(ui)
+					return ui.HasExtraSlots and 8 or 4
+				end
+
+				-- The server page and slot behind a position, or nil when you do not own that many.
+				local function serverSlot(ui, position)
+					local n = native(ui)
+					if position > n * ui.MaxOwnedPage then
+						return nil
+					end
+					return (position - 1) // n + 1, (position - 1) % n + 1
+				end
+
+				-- Emote names for every position. Positions past the owned ones start with emotes not used yet.
+				local function allNames(ui)
+					local count, list, used = total(), {}, {}
+					for i = 1, count do
+						local name = saved[tostring(i)]
+						if name and not ui.EmoteData[name] then
+							name = nil
+						end
+						local page, slot = serverSlot(ui, i)
+						if not name and page then
+							local slots = ui.SlotsByPage[page]
+							name = slots and (slots[tostring(slot)] or slots[slot]) or "None"
+						end
+						if name then
+							list[i], used[name] = name, true
+						end
+					end
+					local spare, nextSpare = ui:GetSortedEmotes(), 1
+					for i = 1, count do
+						if not list[i] then
+							while spare[nextSpare] and used[spare[nextSpare]] do
+								nextSpare += 1
+							end
+							list[i] = spare[nextSpare] or "None"
+							nextSpare += 1
+						end
+					end
+					return list
+				end
+
+				-- Clockwise from the top like the game's wheel; 2 slots sit left and right, 4 on the diagonals.
+				local function angleOf(i, count)
+					local first = count == 2 and -math.pi / 2 or count == 4 and -math.pi / 4 or 0
+					return first + (i - 1) / count * 2 * math.pi
+				end
+
+				local function rotationOf(i, count)
+					return (math.deg(angleOf(i, count)) - 225 + (90 - 360 / count) / 2) % 360
+				end
+
+				-- The same placement the game's BuildWheel uses, with the angles above.
+				local function layout(ui)
+					local count = ui.SlotCount
+					for i = 1, count do
+						local key = tostring(i)
+						local part, divider = ui.Slots[key], ui.Segments.Dividers:FindFirstChild(key)
+						local angle = angleOf(i, count)
+						local x, y = math.sin(angle), -math.cos(angle)
+						local longest = math.max(math.abs(x), math.abs(y))
+						local qx, qy = x / longest, y / longest
+						if part then
+							part.AnchorPoint = Vector2.new(0.5 - qx * 0.5, 0.5 - qy * 0.5)
+							if count == 4 then
+								local r = math.abs(math.abs(qx) - math.abs(qy)) * 0.3 + 0.2
+								part.Position = UDim2.fromScale(qx * r + 0.5, qy * r + 0.5)
+							else
+								local r = math.abs(math.abs(x) - math.abs(y)) * 0.15502525316941673 + 0.4949747468305833
+								part.Position = UDim2.fromScale(x * r + 0.5, y * r + 0.5)
+							end
+						end
+						if divider then
+							divider.Rotation = rotationOf(i, count)
+						end
+					end
+				end
+
+				local function hideSides(ui)
+					ui.BuyColumn.Visible = false -- Robux emote buttons and View Rarities
+					ui.Limited.Visible = false -- limited emotes and their timer
+					ui.Extra.Visible = false -- "Extra Emote Slots / Pages" upsell
+				end
+
+				-- Keeps the emote list next to its slot but inside the screen.
+				local function placeSwap(ui)
+					local panel = ui.SwapPanel
+					local holder = panel.Parent
+					if not holder then
+						return
+					end
+					panel.AnchorPoint, panel.Position = Vector2.zero, UDim2.fromScale(1, 0)
+					local edge = ui.GUI.AbsolutePosition + ui.GUI.AbsoluteSize
+					if panel.AbsolutePosition.X + panel.AbsoluteSize.X > edge.X then
+						panel.AnchorPoint, panel.Position = Vector2.new(1, 0), UDim2.fromScale(0, 0)
+					end
+					local over = panel.AbsolutePosition.Y + panel.AbsoluteSize.Y - edge.Y
+					if over > 0 and holder.AbsoluteSize.Y > 0 then
+						panel.Position -= UDim2.fromScale(0, over / holder.AbsoluteSize.Y)
+					end
+				end
+
+				local function turn(step)
+					local ui = rec.ui
+					local sizes = pageSizes(total())
+					if #sizes < 2 then
+						return
+					end
+					ui:CloseSwap()
+					rec.page = (rec.page - 1 + step) % #sizes + 1
+					if sizes[rec.page] ~= ui.SlotCount then
+						ui:BuildWheel(native(ui))
+					else
+						ui:RenderCurrentPage()
+						ui:PopSlots(0)
+					end
+					ui:RefreshPageIndicator()
+					game:GetService("SoundService").GUI.Click:Play()
+				end
+
+				local function detach()
+					local r = rec
+					if not r then
+						return
+					end
+					rec = nil -- every wrapper passes through from here on
+					for _, c in ipairs(r.connections) do
+						c:Disconnect()
+					end
+					for i = #r.hooks, 1, -1 do
+						local h = r.hooks[i]
+						if rawget(r.ui, h.name) == h.wrapper then
+							rawset(r.ui, h.name, h.own)
+						end
+					end
+					pcall(function()
+						local ui = r.ui
+						ui.Body.ClipsDescendants = r.clips
+						ui.BuyColumn.Visible, ui.Limited.Visible = true, true
+						if ui.GUI.Parent then
+							ui:BuildWheel(native(ui))
+							ui:RefreshCenter()
+						end
+					end)
+				end
+
+				local function attach(ui)
+					local r = { ui = ui, page = 1, hooks = {}, connections = {}, clips = ui.Body.ClipsDescendants }
+					rec = r
+
+					local function hook(name, replacement)
+						local own, inner = rawget(ui, name), ui[name]
+						local function wrapper(self, ...)
+							if rec ~= r then
+								return inner(self, ...)
+							end
+							return replacement(inner, self, ...)
+						end
+						rawset(ui, name, wrapper)
+						table.insert(r.hooks, { name = name, own = own, wrapper = wrapper })
+					end
+
+					hook("GetCurrentSlots", function(_, self)
+						local names, slots, first = allNames(self), {}, offset()
+						for i = 1, pageSizes(total())[r.page] or 0 do
+							slots[tostring(i)] = names[first + i]
+						end
+						return slots
+					end)
+					hook("ChangeFocusedEmoteSlot", function(_, self, name)
+						local slot = self.FocusingOnSlot
+						if not slot then
+							return
+						end
+						local position = offset() + tonumber(slot)
+						local page, serverIndex = serverSlot(self, position)
+						local data = self.EmoteData[name]
+						if page and data and not data.Local then
+							-- An owned emote in an owned slot is saved by the game, like normal.
+							local remote = self.LuaPlayer.Remotes.Emote.UpdateSlot
+							local ok, accepted = pcall(remote.InvokeServer, remote, tostring(serverIndex), name, page)
+							if not ok or not accepted then
+								return
+							end
+							local slots = self.SlotsByPage[page] or {}
+							self.SlotsByPage[page] = slots
+							slots[serverIndex], slots[tostring(serverIndex)] = nil, name
+							self.SwapDirty = self.SwapDirty or data.New
+							data.New = false
+							saved[tostring(position)] = nil
+						else
+							saved[tostring(position)] = name -- never sent to the server
+						end
+						if writefile then
+							pcall(writefile, FILE, Http:JSONEncode(saved))
+						end
+						if self.FocusingOnSlot == slot then
+							self:CloseSwap()
+						end
+						self:RenderCurrentPage()
+					end)
+					hook("BuildWheel", function(inner, self)
+						local sizes = pageSizes(total())
+						r.page = math.clamp(r.page, 1, #sizes)
+						inner(self, sizes[r.page])
+						layout(self)
+					end)
+					hook("ShowSelected", function(inner, self, rotation)
+						local i = tonumber(self.HoveredSlot)
+						return inner(self, i and rotationOf(i, self.SlotCount) or rotation)
+					end)
+					hook("RefreshPageIndicator", function(_, self)
+						self.Pagination.Center.Indicator.Contents.Text.Text = `{r.page} / {#pageSizes(total())}`
+					end)
+					hook("RefreshCenter", function(_, self)
+						self.UpsellGamepass = nil
+						self.Extra.Visible = false
+						self.Pagination.Visible = #pageSizes(total()) > 1
+						self:RefreshPageIndicator()
+					end)
+					-- The game's page switching follows server pages; the arrows are handled below instead.
+					hook("SwitchPage", function() end)
+					hook("OpenSwap", function(inner, self, key)
+						inner(self, key)
+						if self.FocusingOnSlot == key then
+							placeSwap(self)
+						end
+					end)
+					hook("CloseSwap", function(inner, self)
+						inner(self)
+						hideSides(self)
+					end)
+
+					local center = ui.Pagination.Center
+					table.insert(r.connections, center.Previous.MouseButton1Click:Connect(function()
+						turn(-1)
+					end))
+					table.insert(r.connections, center.Next.MouseButton1Click:Connect(function()
+						turn(1)
+					end))
+					ui.Body.ClipsDescendants = false -- it cut the emote list off at the right edge
+				end
+
+				local function alive(ui, gui)
+					local first = ui.Slots and ui.Slots["1"]
+					return ui.GUI == gui and first ~= nil and first:IsDescendantOf(gui)
+				end
+
+				local connection = game:GetService("RunService").Heartbeat:Connect(function()
+					local gui = player.PlayerGui:FindFirstChild("Emotes2")
+					if rec and not (gui and alive(rec.ui, gui)) then
+						detach()
+					end
+					if not rec then
+						if not (gui and type(getgc) == "function" and os.clock() >= nextScan) then
+							return
+						end
+						nextScan = os.clock() + 1
+						for _, o in ipairs(HUB_ENV.JSFindEmoteWheels(gui)) do
+							if type(o) == "table" and rawget(o, "EmoteData") and rawget(o, "SlotTracks") and rawget(o, "Slots")
+								and alive(o, gui) then
+								attach(o)
+								break
+							end
+						end
+						if not rec then
+							return
+						end
+					end
+					local ui = rec.ui
+					hideSides(ui)
+					local count, owned = total(), native(ui) * ui.MaxOwnedPage
+					if (count ~= rec.count or owned ~= rec.owned) and not ui.FocusingOnSlot then
+						rec.count, rec.owned = count, owned
+						local sizes = pageSizes(count)
+						rec.page = math.clamp(rec.page, 1, #sizes)
+						if sizes[rec.page] ~= ui.SlotCount then
+							ui:BuildWheel(native(ui))
+						else
+							ui:RenderCurrentPage()
+						end
+						ui:RefreshCenter()
+					end
+				end)
+
+				return function()
+					connection:Disconnect()
+					detach()
+				end
+			end
+
+			HOOK_UNDO[#HOOK_UNDO + 1] = wheelPages(function()
+				return state.emoteSlots
+			end, game:GetService("Players").LocalPlayer)
 
 			local function scale(sound)
 				local v = volumes[sound]
@@ -10564,14 +12730,76 @@ end
 				sound.Volume = v.set
 			end
 
-			local function setFrom(key, bar, x)
-				local alpha = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-				local value = math.floor(alpha * 3 / 0.05 + 0.5) * 0.05
-				local bound = CFG_MGR.bindings[key]
-				if bound then
-					bound.obj:Set(value) -- keeps the hub's slider and saved config in step
+			local function setValue(spec, value)
+				-- "nan" parses as a number and is never equal to itself
+				if value and value == value then
+					local rounded = spec.step >= 1 and math.floor(value + 0.5) or math.floor(value * 100 + 0.5) / 100
+					state[spec[1]] = math.clamp(rounded, spec.min, spec.max)
 				end
-				state[key] = value
+			end
+
+			-- The speed slider for emotes you own. The server started them; the new animation speed replicates,
+			-- the sound pitch is local. weak keys: tracks and sounds die with the emote.
+			local speeds = setmetatable({}, { __mode = "k" }) -- track or sound -> { base, set }
+			local function speedOne(object, property)
+				local rate = state.emoteRate
+				local v = speeds[object]
+				if not v and rate == 1 then
+					return
+				end
+				if not v or math.abs(object[property] - v.set) > 0.001 then
+					v = { base = object[property] }
+					speeds[object] = v
+				end
+				v.set = v.base * rate
+				if math.abs(object[property] - v.set) > 0.001 then
+					if property == "Speed" then
+						object:AdjustSpeed(v.set)
+					else
+						object[property] = v.set
+					end
+				end
+			end
+
+			local function speedOwned(char, group)
+				if session or HUB_ENV.JSEmoteBusy or not char then
+					return
+				end
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				local animator = hum and hum:FindFirstChildOfClass("Animator")
+				for _, t in ipairs(animator and animator:GetPlayingAnimationTracks() or {}) do
+					if t.IsPlaying and t.Animation and emoteOfAnim[t.Animation.AnimationId] then
+						speedOne(t, "Speed")
+					end
+				end
+				for _, d in ipairs(group and char:GetDescendants() or {}) do
+					if d:IsA("Sound") and d.SoundGroup == group then
+						speedOne(d, "PlaybackSpeed")
+					end
+				end
+			end
+
+			-- Scroll up over the slot row for more slots; sinking the input keeps the camera from zooming.
+			local SCROLL_ACTION = "JSHubEmoteSlotScroll"
+			game:GetService("ContextActionService"):BindActionAtPriority(SCROLL_ACTION, function(_, _, input)
+				local row = rows[3]
+				if not (shown and panel and panel.Parent and row) then
+					return Enum.ContextActionResult.Pass
+				end
+				local p, size = panel.AbsolutePosition, panel.AbsoluteSize
+				local top = row.label.AbsolutePosition.Y
+				local x, y = input.Position.X, input.Position.Y
+				if x < p.X or x > p.X + size.X or y < top - 4 or y > top + 34 or input.Position.Z == 0 then
+					return Enum.ContextActionResult.Pass
+				end
+				setValue(SLIDERS[3], state.emoteSlots + math.sign(input.Position.Z))
+				return Enum.ContextActionResult.Sink
+			end, false, 3000, Enum.UserInputType.MouseWheel)
+
+			local function setFrom(spec, bar, x)
+				local alpha = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+				local value = spec.min + alpha * (spec.max - spec.min)
+				setValue(spec, math.floor(value / spec.step + 0.5) * spec.step)
 			end
 
 			local function text(parent, size, position)
@@ -10583,11 +12811,42 @@ end
 				return label
 			end
 
+			local function setShown(on)
+				if on == shown then
+					return
+				end
+				shown = on
+				if panelTween then
+					panelTween:Cancel()
+				end
+				if on then
+					panel.Visible = true
+				else
+					dragging = nil
+					drag.stop()
+				end
+				panelTween = TweenService:Create(panel, on and SHOW_INFO or HIDE_INFO, {
+					GroupTransparency = on and 0 or 1,
+				})
+				local this = panelTween
+				this.Completed:Connect(function(playback)
+					if playback == Enum.PlaybackState.Completed and this == panelTween and not shown then
+						panel.Visible = false
+					end
+				end)
+				this:Play()
+			end
+
 			local function build(gui)
-				panel = Instance.new("Frame")
+				shown, panelTween = false, nil
+				panel = Instance.new("CanvasGroup")
 				panel.Name = "JSHubEmoteSliders"
-				panel.AnchorPoint, panel.Position = Vector2.new(0.5, 0), UDim2.fromScale(0.5, 0.77)
-				panel.Size, panel.ZIndex = UDim2.fromOffset(320, 76), 50
+				panel.AnchorPoint, panel.Position = Vector2.new(0.5, 0), UDim2.new(drag.curX, 0, drag.curY, 16)
+				panel.Active = true
+				panel.InputBegan:Connect(drag.start)
+				table.clear(drag.controls)
+				panel.GroupTransparency, panel.Visible, panel.BorderSizePixel = 1, false, 0
+				panel.Size, panel.ZIndex = UDim2.fromOffset(320, 140), 50
 				panel.BackgroundColor3, panel.BackgroundTransparency = Color3.fromRGB(25, 25, 28), 0.3
 				panel.ZIndex = 50
 				local corner = Instance.new("UICorner")
@@ -10597,7 +12856,7 @@ end
 					local label = text(panel, UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, y))
 					local bar = Instance.new("TextButton")
 					bar.Text, bar.AutoButtonColor, bar.BorderSizePixel = "", false, 0
-					bar.Position, bar.Size = UDim2.fromOffset(10, y + 18), UDim2.new(1, -20, 0, 10)
+					bar.Position, bar.Size = UDim2.fromOffset(10, y + 18), UDim2.new(1, -84, 0, 10)
 					bar.BackgroundColor3 = Color3.fromRGB(70, 70, 76)
 					bar.Parent = panel
 					local fill = Instance.new("Frame")
@@ -10606,27 +12865,96 @@ end
 					bar.InputBegan:Connect(function(input)
 						if input.UserInputType == Enum.UserInputType.MouseButton1
 							or input.UserInputType == Enum.UserInputType.Touch then
-							dragging = { spec[1], bar }
-							setFrom(spec[1], bar, input.Position.X)
+							dragging = { spec, bar }
+							setFrom(spec, bar, input.Position.X)
 						end
 					end)
-					rows[i] = { label = label, fill = fill }
+					local box = Instance.new("TextBox")
+					box.Position, box.Size = UDim2.new(1, -66, 0, y + 6), UDim2.fromOffset(56, 24)
+					box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(45, 45, 52), 0
+					box.Font, box.TextSize, box.TextColor3 = Enum.Font.GothamMedium, 13, Color3.new(1, 1, 1)
+					box.ClearTextOnFocus = false
+					box.Parent = panel
+					box.FocusLost:Connect(function()
+						-- accepts "2.5", "2,5" and "2.5x"
+						setValue(spec, tonumber((box.Text:gsub(",", "."):gsub("[xX%s]", ""))))
+					end)
+					table.insert(drag.controls, bar)
+					table.insert(drag.controls, box)
+					rows[i] = { label = label, fill = fill, box = box }
+				end
+				for i, spec in ipairs(CHECKS) do
+					local x = 10 + (i - 1) * 101
+					-- The box shows the state; the box and its name are one click area, like a switch.
+					local hit = Instance.new("TextButton")
+					hit.Text, hit.BackgroundTransparency = "", 1
+					hit.Position, hit.Size, hit.ZIndex = UDim2.fromOffset(x - 4, 112), UDim2.fromOffset(100, 24), 2
+					hit.Parent = panel
+					local box = Instance.new("Frame")
+					box.Position, box.Size = UDim2.fromOffset(x, 116), UDim2.fromOffset(16, 16)
+					box.BorderSizePixel = 0
+					box.Parent = panel
+					local rounded = Instance.new("UICorner")
+					rounded.CornerRadius = UDim.new(0, 4)
+					rounded.Parent = box
+					local label = text(panel, UDim2.fromOffset(78, 16), UDim2.fromOffset(x + 21, 116))
+					label.Text = spec[2]
+					hit.InputBegan:Connect(function(input)
+						if input.UserInputType == Enum.UserInputType.MouseButton1
+							or input.UserInputType == Enum.UserInputType.Touch then
+							state[spec[1]] = not state[spec[1]]
+							stop() -- the running local emote was built with the old setting
+						end
+					end)
+					table.insert(drag.controls, hit)
+					checkRows[i] = box
 				end
 				-- ZIndex is per sibling, so children only need to sit above their own frame.
 				panel.Parent = gui
 			end
 
+			-- The game shrinks Body's UIScale to close and only disables the ScreenGui 0.35 s later, so a falling
+			-- scale is the earliest sign of a close.
+			local lastScale, wasEnabled, closing = 1, false, false
+			track(RunService.PreRender:Connect(function(dt)
+				local gui = panel and panel.Parent
+				if not gui then
+					return
+				end
+				local body = gui:FindFirstChild("Body")
+				local uiScale = body and body:FindFirstChildOfClass("UIScale")
+				local scale = uiScale and uiScale.Scale or 1
+				if gui.Enabled and not wasEnabled then
+					closing = false
+				elseif scale > lastScale then
+					closing = false
+				elseif scale < lastScale and scale > 0.001 then
+					closing = true
+				end
+				lastScale, wasEnabled = scale, gui.Enabled
+				setShown(gui.Enabled and not closing)
+				drag.render(dt)
+			end))
 			track(UIS.InputChanged:Connect(function(input)
 				if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
 					or input.UserInputType == Enum.UserInputType.Touch) then
 					setFrom(dragging[1], dragging[2], input.Position.X)
+				end
+				if input.UserInputType == Enum.UserInputType.MouseMovement
+					or input.UserInputType == Enum.UserInputType.Touch then
+					drag.move(input)
 				end
 			end))
 			track(UIS.InputEnded:Connect(function(input)
 				if input.UserInputType == Enum.UserInputType.MouseButton1
 					or input.UserInputType == Enum.UserInputType.Touch then
 					dragging = nil
+					drag.stop()
 				end
+			end))
+			track(UIS.WindowFocusReleased:Connect(function()
+				dragging = nil
+				drag.stop()
 			end))
 			track(RunService.Heartbeat:Connect(function()
 				local gui = PlayerGui:FindFirstChild("Emotes2")
@@ -10638,8 +12966,16 @@ end
 				end
 				for i, row in ipairs(rows) do
 					local value = state[SLIDERS[i][1]]
-					row.label.Text = ("%s: %.2fx"):format(SLIDERS[i][2], value)
-					row.fill.Size = UDim2.fromScale(math.clamp(value / 3, 0, 1), 1)
+					row.label.Text = SLIDERS[i][2]
+					local spec = SLIDERS[i]
+					row.fill.Size = UDim2.fromScale(math.clamp((value - spec.min) / (spec.max - spec.min), 0, 1), 1)
+					if not row.box:IsFocused() then
+						row.box.Text = spec.format:format(value)
+					end
+				end
+				for i, box in ipairs(checkRows) do
+					-- white = on, grey (the slider track colour) = off
+					box.BackgroundColor3 = state[CHECKS[i][1]] and Color3.new(1, 1, 1) or Color3.fromRGB(70, 70, 76)
 				end
 				local group = SoundService:FindFirstChild("Emotes")
 				local char = me.Character
@@ -10653,8 +12989,19 @@ end
 						scale(sound)
 					end
 				end
+				-- Cutscene emotes play their effects and music outside the Emotes group.
+				if emoteSfx.each then
+					emoteSfx.each(function(sound)
+						if not (char and sound:IsDescendantOf(char) and sound.SoundGroup == group) then
+							scale(sound)
+						end
+					end)
+				end
+				speedOwned(char, group)
 			end))
 			HOOK_UNDO[#HOOK_UNDO + 1] = function()
+				drag.stop()
+				game:GetService("ContextActionService"):UnbindAction(SCROLL_ACTION)
 				if panel then
 					panel:Destroy()
 				end
@@ -10664,180 +13011,357 @@ end
 			end
 		end
 
-		----- Scenario: its audio is near-silent for about 0.4 s, so every copy you hear starts past that -----
+		----- Scenario SFX: instant for your own emote and for other players' emotes, as heard on this client -----
 		do
-			-- Measured with PlaybackLoudness on rbxassetid://103896675747020 (place version 11161).
-			local LEAD_IN = 0.35
+			local UNCONFIRMED_TIMEOUT = 1.5 -- a clicked emote the server never starts
+			local STOP_GRACE = 0.1
 			local folder = RS:FindFirstChild("Emotes")
 			local template = folder and folder:FindFirstChild("Scenario")
-			if template and template:IsA("Sound") then
-				task.spawn(function() -- download it before anyone uses the emote
+			local animation = Anims:FindFirstChild("Scenario")
+			if template and template:IsA("Sound") and animation and animation:IsA("Animation") then
+				task.spawn(function()
 					pcall(function()
 						game:GetService("ContentProvider"):PreloadAsync({ template })
 					end)
 				end)
-				local hooked = setmetatable({}, { __mode = "k" })
-				local function hook(sound)
-					if not (sound:IsA("Sound") and sound.SoundId == template.SoundId) or hooked[sound] then
-						return
+
+				local voices = {} -- character -> { sound, born, confirmed, lostAt }
+				local gameSounds = {} -- the game's own Scenario sounds -> volume before muting, or false
+
+				local function startVoice(char)
+					local torso = char and char:FindFirstChild("Torso")
+					if not torso or voices[char] then
+						return voices[char]
 					end
-					hooked[sound] = true
-					local function skip()
-						if sound.IsPlaying and sound.TimePosition < LEAD_IN then
-							sound.TimePosition = LEAD_IN
+					local sound = template:Clone()
+					sound:SetAttribute("JSHubVoice", true)
+					sound.Looped = true
+					sound.SoundGroup = SoundService:FindFirstChild("Emotes")
+					sound.Parent = torso
+					sound:Play()
+					sound.TimePosition = SCENARIO_LEAD_IN
+					track(sound.DidLoop:Connect(function()
+						sound.TimePosition = SCENARIO_LEAD_IN
+					end))
+					voices[char] = { sound = sound, born = os.clock() }
+					return voices[char]
+				end
+
+				local function stopVoice(char)
+					voices[char].sound:Destroy()
+					voices[char] = nil
+				end
+
+				local function isDoingScenario(char)
+					local hum = char:FindFirstChildOfClass("Humanoid")
+					local animator = hum and hum:FindFirstChildOfClass("Animator")
+					for _, t in ipairs(animator and animator:GetPlayingAnimationTracks() or {}) do
+						if t.IsPlaying and t.Animation and t.Animation.AnimationId == animation.AnimationId then
+							return true
 						end
 					end
-					track(sound.Played:Connect(skip))
-					track(sound.Loaded:Connect(skip))
-					track(sound:GetPropertyChangedSignal("Playing"):Connect(skip))
-					task.defer(skip)
+					return false
 				end
-				track(workspace.DescendantAdded:Connect(hook))
-				for _, d in ipairs(workspace:GetDescendants()) do
-					hook(d)
+
+				local function watchSound(sound)
+					if sound:IsA("Sound") and sound.SoundId == template.SoundId and not sound:GetAttribute("JSHubVoice") then
+						gameSounds[sound] = false
+					end
 				end
+				for _, root in ipairs({ workspace, SoundService }) do
+					track(root.DescendantAdded:Connect(watchSound))
+					for _, d in ipairs(root:GetDescendants()) do
+						watchSound(d)
+					end
+				end
+
+				-- The game's copy is moved to a silent group while ours covers it, so it is not heard twice. Its Volume is
+				-- left alone because the emote volume slider manages that.
+				local silent = Instance.new("SoundGroup")
+				silent.Name, silent.Volume = "JSHubSilent", 0
+				silent.Parent = SoundService
+
+				local function unmute(sound)
+					local saved = gameSounds[sound]
+					if saved then
+						sound.SoundGroup = saved.group
+						gameSounds[sound] = false
+					end
+				end
+
+				local function muteGameSounds()
+					for sound, saved in pairs(gameSounds) do
+						if not sound.Parent then
+							gameSounds[sound] = nil
+							continue
+						end
+						local covered, inCharacter = false, false
+						for _, p in ipairs(Players:GetPlayers()) do
+							local char = p.Character
+							if char and sound:IsDescendantOf(char) then
+								inCharacter, covered = true, voices[char] ~= nil
+								break
+							end
+						end
+						if not inCharacter then
+							covered = next(voices) ~= nil
+						end
+						if covered and not saved then
+							gameSounds[sound] = { group = sound.SoundGroup }
+							sound.SoundGroup = silent
+						elseif not covered then
+							unmute(sound)
+						end
+					end
+				end
+
+				track(RunService.Heartbeat:Connect(function()
+					local now = os.clock()
+					local present = {}
+					for _, p in ipairs(Players:GetPlayers()) do
+						local char = p.Character
+						-- A local emote plays its own copy of the sound.
+						if char and not (p == me and HUB_ENV.JSEmoteBusy) then
+							present[char] = true
+							local voice = voices[char]
+							if isDoingScenario(char) then
+								voice = voice or startVoice(char)
+								if voice then
+									voice.confirmed, voice.lostAt = true, nil
+								end
+							elseif voice and voice.confirmed then
+								voice.lostAt = voice.lostAt or now
+								if now - voice.lostAt >= STOP_GRACE then
+									stopVoice(char)
+								end
+							elseif voice and now - voice.born >= UNCONFIRMED_TIMEOUT then
+								stopVoice(char)
+							end
+						end
+					end
+					for char in pairs(voices) do
+						if not present[char] then
+							stopVoice(char)
+						end
+					end
+					muteGameSounds()
+				end))
+
+				-- Your own click: start before the server answers. The hook is installed once per session and stays
+				-- inert while no handler is set.
+				HUB_ENV.JSHubOnEmoteClick = function(name)
+					if name == "Scenario" then
+						startVoice(me.Character)
+					end
+				end
+				if not HUB_ENV.JSHubEmoteClickHooked and type(hookmetamethod) == "function"
+					and type(getnamecallmethod) == "function" and type(newcclosure) == "function" then
+					local original
+					original = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+						local handler = HUB_ENV.JSHubOnEmoteClick
+						if handler and getnamecallmethod() == "FireServer" and typeof(self) == "Instance"
+							and self.Name == "Clicked" and self.Parent and self.Parent.Name == "Emote" then
+							task.defer(handler, (...))
+						end
+						return original(self, ...)
+					end))
+					HUB_ENV.JSHubEmoteClickHooked = true
+				end
+
+				HOOK_UNDO[#HOOK_UNDO + 1] = function()
+					HUB_ENV.JSHubOnEmoteClick = nil
+					for char in pairs(voices) do
+						stopVoice(char)
+					end
+					for sound in pairs(gameSounds) do
+						unmute(sound)
+					end
+					silent:Destroy()
+				end
+			else
+				warn("[JumpShowdownHub] Scenario sound or animation not found.")
 			end
 		end
 
-		----- UI, with the same in-list search box as the animation dropdown -----
-		CosmeticsTab:CreateSection("Emotes (local)")
-		local dropdown = reg("emoteName", "Dropdown", CosmeticsTab:CreateDropdown({
-			Name = ELEMENT,
-			Options = names,
-			CurrentOption = { names[1] },
-			MultipleOptions = false,
-			Callback = function(opt)
-				state.emoteName = type(opt) == "table" and opt[1] or opt
-			end,
-		}))
-		state.emoteName = names[1] or ""
+		----- Cancelled cutscene emotes: stop their sounds (real emotes and local ones, yours and other players') -----
+		do
+			-- Most VFX modules play their SFX outside their cleanup job, so it keeps going after a cancel.
+			local END_MARGIN = 0.35 -- seconds from the end that still count as played through
+			local GRACE = 0.2 -- time for an intro to hand over to its loop
+			local BAN_SECONDS = 30 -- the module's timers can create more sounds after the cancel
 
-		local query = ""
-		task.spawn(function()
-			local list
-			for _ = 1, 20 do
-				local roots = { CoreGui, PlayerGui }
-				if type(gethui) == "function" then
-					roots[#roots + 1] = gethui()
+			local idEmotes, hasSfx = {}, {} -- SoundId -> { emote = true }
+			for _, module in ipairs(VFX:GetChildren()) do
+				for _, d in ipairs(module:GetDescendants()) do
+					if d:IsA("Sound") and d.SoundId ~= "" then
+						idEmotes[d.SoundId] = idEmotes[d.SoundId] or {}
+						idEmotes[d.SoundId][module.Name] = true
+						hasSfx[module.Name] = true
+					end
 				end
-				for _, r in ipairs(roots) do
-					for _, d in ipairs(r:GetDescendants()) do
-						if d.Name == ELEMENT and d:IsA("GuiObject") and d:FindFirstChild("List") then
-							list = d.List
+			end
+
+			local sounds = setmetatable({}, { __mode = "k" })
+			local records = {} -- character -> { emote -> { natural, lostAt } }
+			local banned = setmetatable({}, { __mode = "k" }) -- character -> { emote -> expiry }
+
+			-- Modules put your own emote sounds in SoundService and other players' under their character.
+			local function belongsTo(sound, char)
+				if sound:IsDescendantOf(char) then
+					return true
+				end
+				if char ~= me.Character then
+					return false
+				end
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p ~= me and p.Character and sound:IsDescendantOf(p.Character) then
+						return false
+					end
+				end
+				return true
+			end
+
+			local function silence(sound)
+				sounds[sound] = nil
+				sound:Stop()
+				sound:Destroy()
+			end
+
+			local function isPlaying(char, emote)
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				local animator = hum and hum:FindFirstChildOfClass("Animator")
+				for _, t in ipairs(animator and animator:GetPlayingAnimationTracks() or {}) do
+					if t.IsPlaying and t.Animation and emoteOfAnim[t.Animation.AnimationId] == emote then
+						return true
+					end
+				end
+				return false
+			end
+
+			local function checkNew(sound)
+				local emotes = sounds[sound] and idEmotes[sound.SoundId]
+				if not emotes then
+					return
+				end
+				for char, list in pairs(banned) do
+					for emote, expiry in pairs(list) do
+						if os.clock() >= expiry or isPlaying(char, emote) then
+							list[emote] = nil
+						elseif emotes[emote] and belongsTo(sound, char) then
+							silence(sound)
+							return
 						end
 					end
 				end
-				if list then
-					break
-				end
-				task.wait(0.25)
 			end
-			if not list then
-				warn("[JumpShowdownHub] emote search box unavailable: dropdown list not found")
-				return
-			end
-			local box = Instance.new("TextBox")
-			box.Name, box.LayoutOrder, box.ZIndex = "JSHubEmoteFilter", -100, 60
-			box.Size = UDim2.new(1, -8, 0, 28)
-			box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(34, 36, 46), 0
-			box.ClearTextOnFocus, box.Font, box.TextSize = false, Enum.Font.Gotham, 13
-			box.TextColor3 = Color3.fromRGB(225, 229, 238)
-			box.PlaceholderColor3 = Color3.fromRGB(140, 148, 165)
-			box.PlaceholderText, box.Text = "Filter emotes (e.g. Shadowbox, Dance)", ""
-			local corner = Instance.new("UICorner")
-			corner.CornerRadius = UDim.new(0, 6)
-			corner.Parent = box
-			local layout = list:FindFirstChildOfClass("UIListLayout")
-			if layout then
-				layout.SortOrder = Enum.SortOrder.LayoutOrder
-			end
-			local order = {}
-			for i, n in ipairs(names) do
-				order[n] = i
-			end
-			local hooked = setmetatable({}, { __mode = "k" })
-			local function apply(row)
-				local title = row:IsA("GuiObject") and row:FindFirstChild("Title")
-				local n = order[row.Name] and row.Name or (title and title.Text)
-				if row == box or not order[n] then
-					return
-				end
-				local show = query == "" or n:lower():find(query, 1, true) ~= nil
-				row.LayoutOrder = order[n]
-				hooked[row] = show
-				row.Visible = show
-				if not row:GetAttribute("JSHubVisHook") then
-					row:SetAttribute("JSHubVisHook", true)
-					track(row:GetPropertyChangedSignal("Visible"):Connect(function()
-						if hooked[row] ~= nil and row.Visible ~= hooked[row] then
-							row.Visible = hooked[row]
-						end
-					end))
-				end
-			end
-			box.Parent = list
-			track(box:GetPropertyChangedSignal("Text"):Connect(function()
-				query = box.Text:lower()
-				for _, row in ipairs(list:GetChildren()) do
-					apply(row)
-				end
-			end))
-			track(list.ChildAdded:Connect(function(row)
-				task.defer(apply, row)
-			end))
-			for _, row in ipairs(list:GetChildren()) do
-				apply(row)
-			end
-		end)
 
-		CosmeticsTab:CreateButton({
-			Name = "Start / Stop emote",
-			Callback = function()
-				if session or loading then
-					stop()
-				else
-					start()
-				end
-			end,
-		})
-		CosmeticsTab:CreateButton({
-			Name = "Add emotes to Emote Wheel (still local)",
-			Callback = function()
-				if type(getgc) ~= "function" or fillWheel() == 0 then
-					Rayfield:Notify({ Title = "Emote Wheel", Content = "Emote wheel not found.", Duration = 4 })
-					return
-				end
-				if not wheel.on then
-					wheel.on = true
-					task.spawn(function() -- the game rebuilds its UI objects now and then
-						while wheel.on do
-							task.wait(3)
-							local folder = PlayerGui:FindFirstChild("Emotes2")
-							for ui in pairs(wheel.hooked) do
-								if wheel.on and ui.GUI ~= folder then
-									wheel.hooked[ui] = nil
-									fillWheel()
-								end
-							end
+			local function watch(d)
+				if d:IsA("Sound") then
+					task.defer(function() -- the SoundId may be set after parenting
+						if idEmotes[d.SoundId] then
+							sounds[d] = true
+							checkNew(d)
 						end
 					end)
 				end
-			end,
-		})
-		addSlider(CosmeticsTab, "Emote speed", "emoteRate", 0, 3, 0.05, nil, "x")
-		addSlider(CosmeticsTab, "Emote volume", "emoteVolume", 0, 3, 0.05, nil, "x")
-		addToggle(CosmeticsTab, "Fully local (others see nothing)", "emoteLocal", function()
-			stop()
-		end)
-		addToggle(CosmeticsTab, "Cancelable (like real emotes)", "emoteCancel", function()
-			stop()
-		end)
-		addToggle(CosmeticsTab, "Emote cutscenes", "emoteCutscene", function()
-			stop()
-		end)
-		addDropdown(CosmeticsTab, "Emote partner", "emotePartner", { "Random friend", "Bacon", "Grey blocky" }, false)
+			end
+			for _, root in ipairs({ workspace, SoundService, PlayerGui }) do
+				track(root.DescendantAdded:Connect(watch))
+				for _, d in ipairs(root:GetDescendants()) do
+					if d:IsA("Sound") and idEmotes[d.SoundId] then
+						sounds[d] = true
+					end
+				end
+			end
 
+			function emoteSfx.cut(char, emote)
+				if not hasSfx[emote] then
+					return
+				end
+				banned[char] = banned[char] or {}
+				banned[char][emote] = os.clock() + BAN_SECONDS
+				for sound in pairs(sounds) do
+					local emotes = idEmotes[sound.SoundId]
+					if emotes and emotes[emote] and belongsTo(sound, char) then
+						silence(sound)
+					end
+				end
+			end
+
+			-- Your own cutscene emote sounds, for the volume slider.
+			function emoteSfx.each(fn)
+				local char = me.Character
+				for sound in pairs(sounds) do
+					if char and sound.Parent and belongsTo(sound, char) then
+						fn(sound)
+					end
+				end
+			end
+
+			function emoteSfx.allow(char, emote)
+				if banned[char] then
+					banned[char][emote] = nil
+				end
+			end
+
+			track(RunService.Heartbeat:Connect(function()
+				local now = os.clock()
+				local present = {}
+				for _, p in ipairs(Players:GetPlayers()) do
+					local char = p.Character
+					-- Your local emotes are handled by stop().
+					if char and not (p == me and HUB_ENV.JSEmoteBusy) then
+						present[char] = true
+						local playing = {} -- emote -> true when every track is about to end by itself
+						local hum = char:FindFirstChildOfClass("Humanoid")
+						local animator = hum and hum:FindFirstChildOfClass("Animator")
+						for _, t in ipairs(animator and animator:GetPlayingAnimationTracks() or {}) do
+							local emote = t.IsPlaying and t.Animation and emoteOfAnim[t.Animation.AnimationId]
+							if emote and hasSfx[emote] then
+								local ending = not t.Looped and t.Length > 0
+									and t.Length - t.TimePosition <= END_MARGIN * math.max(t.Speed, 1)
+								playing[emote] = playing[emote] ~= false and ending
+							end
+						end
+						local list = records[char]
+						for emote, natural in pairs(playing) do
+							list = list or {}
+							records[char] = list
+							list[emote] = { natural = natural }
+							emoteSfx.allow(char, emote)
+						end
+						for emote, rec in pairs(list or {}) do
+							if playing[emote] == nil then
+								rec.lostAt = rec.lostAt or now
+								if now - rec.lostAt >= GRACE then
+									list[emote] = nil
+									if not rec.natural then
+										emoteSfx.cut(char, emote)
+									end
+								end
+							end
+						end
+					end
+				end
+				for char, list in pairs(records) do
+					if not present[char] then
+						records[char] = nil
+						-- Dropped without a cut when a local emote takes over; cut when the character is gone.
+						if not char.Parent then
+							for emote, rec in pairs(list) do
+								if not rec.natural then
+									emoteSfx.cut(char, emote)
+								end
+							end
+						end
+					end
+				end
+			end))
+		end
+
+		----- The emote controls live in the panel on the game's emote wheel -----
 		HUB_ENV.JSEmoteApi = { start = start, stop = stop, plan = plan, count = #names }
+		autoFillWheel()
 		HOOK_UNDO[#HOOK_UNDO + 1] = function()
 			restoreWheel()
 			stop()
@@ -10955,6 +13479,11 @@ UtilTab:CreateButton({
 local destroyFinished = false
 
 local function destroyHub()
+	-- Save before the teardown below switches the toggles off.
+	if CFG_MGR.saveSession then
+		pcall(CFG_MGR.saveSession)
+		CFG_MGR.saveSession = nil
+	end
 	if SCRIPT_DESTROYED then
 		-- Already being torn down: a caller (a new copy of the hub) waits until that is done.
 		while not destroyFinished do
@@ -11431,8 +13960,7 @@ UtilTab:CreateButton({
 
 	-- "ColorCorrection" is the map's own grade; any other colour correction or bloom is a temporary flash.
 	local function isFlashEffect(effect)
-		return effect.Name ~= "JSHubSandy"
-			and ((effect:IsA("ColorCorrectionEffect") and effect.Name ~= "ColorCorrection") or effect:IsA("BloomEffect"))
+		return ((effect:IsA("ColorCorrectionEffect") and effect.Name ~= "ColorCorrection") or effect:IsA("BloomEffect"))
 	end
 
 	local function updatePostEffects()
@@ -11643,13 +14171,20 @@ UtilTab:CreateButton({
 	-- Visual only: no remote or game function is filtered, so moves run exactly as before.
 	local setLowQuality
 	do
-		local hidden = setmetatable({}, { __mode = "k" }) -- instance -> { property, original value }
+		local hidden = setmetatable({}, { __mode = "k" }) -- instance -> { [property] = original value }
+		local generation, instant = 0, false
+		local FRAME_BUDGET = 0.004 -- seconds of work per frame while switching
 		local conn, oldQualityLevel, oldWindShake
 		local invisible = NumberSequence.new(1)
 
 		local function change(inst, prop, value)
-			if not hidden[inst] then
-				hidden[inst] = { prop, inst[prop] }
+			local saved = hidden[inst]
+			if not saved then
+				saved = {}
+				hidden[inst] = saved
+			end
+			if saved[prop] == nil then
+				saved[prop] = inst[prop]
 			end
 			-- Written every time: a pooled effect coming back may have had the value reset by the game.
 			inst[prop] = value
@@ -11699,6 +14234,12 @@ UtilTab:CreateButton({
 			if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") then
 				-- Transparency rather than Enabled, because Emit() ignores Enabled.
 				change(inst, "Transparency", invisible)
+				-- Transparent particles are still simulated, so also stop them being produced.
+				if inst:IsA("ParticleEmitter") then
+					change(inst, "Rate", 0)
+				elseif inst:IsA("Trail") then
+					change(inst, "Enabled", false)
+				end
 			elseif inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles") then
 				change(inst, "Enabled", false)
 			elseif inst:IsA("BasePart") then
@@ -11744,7 +14285,8 @@ UtilTab:CreateButton({
 
 			local oldNamecall
 			oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(object, ...)
-				if getnamecallmethod() == "Emit" and blocked(object) then
+				-- conn first: with Low Quality off, every namecall in the game skips the rest.
+				if conn ~= nil and getnamecallmethod() == "Emit" and blocked(object) then
 					return
 				end
 				return oldNamecall(object, ...)
@@ -11790,6 +14332,43 @@ UtilTab:CreateButton({
 			table.clear(tileConns)
 		end
 
+		-- Spread over frames: the map alone is tens of thousands of parts. A newer switch cancels an older pass.
+		local function process(items, fn)
+			generation += 1
+			local mine = generation
+			local function run()
+				local started = os.clock()
+				for _, item in ipairs(items) do
+					if generation ~= mine then
+						return
+					end
+					fn(item)
+					if not instant and os.clock() - started > FRAME_BUDGET then
+						task.wait()
+						started = os.clock()
+					end
+				end
+			end
+			if instant then
+				run()
+			else
+				task.spawn(run)
+			end
+		end
+
+		local function restore(inst)
+			local saved = hidden[inst]
+			if not saved then
+				return
+			end
+			for prop, value in pairs(saved) do
+				pcall(function()
+					inst[prop] = value
+				end)
+			end
+			hidden[inst] = nil
+		end
+
 		-- Both switches share the clean-up; only the plain Low Quality one lowers the render quality level.
 		setLowQuality = function()
 			local on = state.lowQuality or state.lowQualityFar
@@ -11802,20 +14381,17 @@ UtilTab:CreateButton({
 				watchTiles()
 				oldWindShake = LocalPlayer:GetAttribute("WindShakeEnabled")
 				LocalPlayer:SetAttribute("WindShakeEnabled", false)
-				for _, inst in ipairs(workspace:GetDescendants()) do
-					strip(inst)
-				end
+				process(workspace:GetDescendants(), strip)
 			elseif not on and conn then
 				conn:Disconnect()
 				conn = nil
 				unwatchTiles()
 				LocalPlayer:SetAttribute("WindShakeEnabled", oldWindShake)
-				for inst, entry in pairs(hidden) do
-					pcall(function()
-						inst[entry[1]] = entry[2]
-					end)
+				local items = {}
+				for inst in pairs(hidden) do
+					items[#items + 1] = inst
 				end
-				table.clear(hidden)
+				process(items, restore)
 			end
 
 			pcall(function()
@@ -11829,11 +14405,13 @@ UtilTab:CreateButton({
 				end
 			end)
 		end
-	end
 
-	HOOK_UNDO[#HOOK_UNDO + 1] = function()
-		state.lowQuality, state.lowQualityFar = false, false
-		setLowQuality()
+		-- On unload everything must be restored before the script is gone, so no frame spreading.
+		HOOK_UNDO[#HOOK_UNDO + 1] = function()
+			instant = true
+			state.lowQuality, state.lowQualityFar = false, false
+			setLowQuality()
+		end
 	end
 
 	----- Theme: local weather -----
@@ -12283,6 +14861,7 @@ do
 		return false
 	end
 
+	local applyConfig
 	local function loadConfigByName(name, silent)
 		if not (readfile and isfile) then
 			if not silent then
@@ -12308,11 +14887,23 @@ do
 		if not okDec or type(decoded) ~= "table" then
 			return false
 		end
+		applyConfig(decoded, false)
+		if not silent then
+			Rayfield:Notify({ Title = "Configs", Content = "Loaded config: " .. clean, Duration = 3 })
+		end
+		return true
+	end
+
+	-- onlyChanged skips values that already match, so restoring does not fire callbacks for nothing.
+	function applyConfig(decoded, onlyChanged)
 		-- Every key is checked against the type of the default so a damaged file cannot put a wrong type into state.
 		-- Applied first: the animation list depends on the category, and the four screen toggles load after their master.
 		local ORDER = { "animCategory", "noScreenFx" }
 		local function applyKey(k, v)
 			if state[k] == nil or type(v) ~= type(state[k]) then
+				return
+			end
+			if onlyChanged and HttpService:JSONEncode({ state[k] }) == HttpService:JSONEncode({ v }) then
 				return
 			end
 			state[k] = v
@@ -12383,10 +14974,6 @@ do
 		if isAnyVelMultOverOne() or state.invisEnabled then
 			LocalPlayer:SetAttribute("AntiFling_Immunity", true)
 		end
-		if not silent then
-			Rayfield:Notify({ Title = "Configs", Content = "Loaded config: " .. clean, Duration = 3 })
-		end
-		return true
 	end
 
 	ConfigTab:CreateInput({
@@ -12477,11 +15064,72 @@ do
 		end,
 	})
 
+	-- Settings are remembered without a file: in the executor's global table (running the script again) and in the
+	-- client's teleport settings (rejoin or server hop). Both are gone once Roblox is closed. Only values that differ
+	-- from this version's defaults are kept, so an updated script keeps your changes and its new defaults.
+	;(function()
+		local TeleportService = game:GetService("TeleportService")
+		local KEY = "JSHubSettings"
+		local function encode(v)
+			return HttpService:JSONEncode({ v })
+		end
+		local defaults = {}
+		for k, v in pairs(state) do
+			defaults[k] = encode(v)
+		end
+
+		local stored = HUB_ENV.JSHubSettings
+		if type(stored) ~= "string" then
+			local ok, value = pcall(TeleportService.GetTeleportSetting, TeleportService, KEY)
+			stored = ok and value or nil
+		end
+
+		local last
+		local function save()
+			local changed = {}
+			for k, v in pairs(state) do
+				if k ~= "spectateItem" and encode(v) ~= defaults[k] then
+					changed[k] = v
+				end
+			end
+			local ok, text = pcall(HttpService.JSONEncode, HttpService, changed)
+			if ok and text ~= last then
+				last = text
+				HUB_ENV.JSHubSettings = text
+				pcall(TeleportService.SetTeleportSetting, TeleportService, KEY, text)
+			end
+		end
+
+		-- After the window has settled and after a file auto-load, so the newest choices win.
+		task.delay(1.5, function()
+			if SCRIPT_DESTROYED then
+				return
+			end
+			if type(stored) == "string" and stored ~= "" then
+				local ok, err = pcall(function()
+					applyConfig(HttpService:JSONDecode(stored), true)
+				end)
+				if not ok then
+					warn("[JumpShowdownHub] saved settings were not restored: " .. tostring(err))
+					return -- keep what is stored instead of overwriting it
+				end
+			end
+			CFG_MGR.saveSession = save
+			while CFG_MGR.saveSession == save and not SCRIPT_DESTROYED do
+				save()
+				task.wait(1)
+			end
+		end)
+	end)()
+
 	if readfile and isfile and isfile(CFG_MGR.autoloadFile) then
 		local okAuto, autoName = pcall(readfile, CFG_MGR.autoloadFile)
 		if okAuto and type(autoName) == "string" and autoName ~= "" then
 			task.defer(function()
 				loadConfigByName(autoName, true)
+				-- Auto QTE is always on at start, whatever the saved config says.
+				CFG_MGR.bindings.autoQTE.obj:Set(true)
+				state.autoQTE = true
 			end)
 		end
 	end
