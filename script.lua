@@ -4926,6 +4926,1773 @@ addToggle(CombatTab, "Player ESP (Box, Name, HP, Character, Distance)", "espEnab
 end)
 
 -- =====================================================================================================================
+-- Tab: Max's Blocker (auto block / auto counter)
+-- Everything lives inside one function so it adds no top-level locals to the hub.
+-- =====================================================================================================================
+xpcall(function()
+	local BlockerTab = Window:CreateTab("Max's Blocker", 4483362458)
+	local VirtualInputManager = game:GetService("VirtualInputManager")
+
+	local BLOCK_KEY = Enum.KeyCode.F -- used when the game's own Block bind can't be read
+	local REBLOCK_GAP = 0.03
+	local MAX_REBLOCKS = 3
+	local COUNTER_HOLD = 0.1
+	local PREDICT_MAX_AGE = 1.5
+	local PREDICT_RUN_IN = 30
+	local BOX_BACK = 1.5
+	local NAME_MATCHES = { "m1" }
+
+	local CFG = {
+		BOX_STRETCH_PADDING = 0.05,
+		BOX_STRETCH_MAX = 15,
+		BOX_STRETCH_MIN_SPEED = 3,
+		BOX_STRAIGHT_RATIO = 0.6,
+		BOX_SIDE_MIN_SPEED = 6,
+		BOX_SIDE_RATIO = 0.6,
+		BOX_SIDE_MAX = 15,
+		BOX_FALL_MIN_SPEED = 5,
+		BOX_FALL_MAX = 15,
+		BOX_TURN_MIN_SPEED = 1,
+		BOX_TURN_MAX = 8,
+		DASH_IDS = { ["16482641019"] = true, ["16482659401"] = true },
+		EXTRA_DELAY_IDS = {
+			["111747193704363"] = 0.13,
+			["117323653713532"] = 0.05,
+			["138868874756378"] = 0.08,
+		},
+		DASH_HOLD = 0.15,
+		DASH_EXTRA_WIDTH = 3,
+		DASH_EXTRA_LENGTH = 2,
+		DASH_EXTRA_BACK = 4,
+		DASH_EXTRA_DOWN = 3,
+	}
+
+	-- Names, order, head images and glow colours as read from the game's character menu (place version 11172).
+	-- id = the game's internal character name. counters = move names as they appear in your live moveset.
+	local CHARACTERS = {
+		{ id = "Jimpee", name = "Jimpee", head = 17189234841, color = { 43, 117, 255 } },
+		{ id = "Gojo", name = "Unsealed Sorcerer", head = 83786135201265, color = { 43, 117, 255 } },
+		{ id = "Accelerator", name = "Unhinged Esper", head = 111176988430712, color = { 169, 49, 255 } },
+		{ id = "Reigen", name = "Greatest Psychic", head = 105614045113235, color = { 90, 255, 115 }, counters = { "Emotional Damage" } },
+		{ id = "Reigen2", name = "Greatest Fraud", head = 105614045113235, color = { 147, 255, 154 }, counters = { "Emotional Damage" } },
+		{ id = "Kratos", name = "Unwanted God", head = 134067514540526, color = { 255, 124, 64 } },
+		{ id = "Chara", name = "Cursed Child", head = 85316557846229, color = { 181, 53, 53 } },
+		{ id = "Mori", name = "Godly Highschooler", head = 121021627605403, color = { 8, 140, 255 }, counters = { "Triple Kick Counter", "Godlike Clash" } },
+		{ id = "Edward", name = "Short Alchemist", head = 87902082094634, color = { 255, 206, 108 } },
+		{ id = "Edgerunner", name = "Edgerunner", head = 90858281260556, color = { 251, 255, 0 }, counters = { "Sandevistan Counter" } },
+		{ id = "Guts", name = "Hundred Man Slayer", head = 123583721063278, color = { 63, 63, 63 } },
+		{ id = "Byakuya", name = "Sixth Captain", head = 94732474573715, color = { 234, 152, 255 }, counters = { "Shunpo Stance" } },
+		{ id = "Mithrix", name = "King of Nothing", head = 114215104549068, color = { 171, 228, 248 } },
+		{ id = "GeburaRedMist", name = "Legendary Fixer", head = 81824650773495, color = { 170, 63, 49 } },
+		{ id = "Anubis", name = "Living Blade", head = 130648638148519, color = { 232, 56, 255 }, counters = { "Evil Spirit" } },
+		{ id = "Hornet", name = "Silk Weaver", head = 79119271285676, color = { 255, 0, 4 }, counters = { "Cross Stitch" } },
+		{ id = "Esdeath", name = "Arctic Sovereign", head = 78064551984067, color = { 138, 214, 255 } },
+		{ id = "Leon", name = "Resident Killer", head = 135591243993280, color = { 170, 156, 1 }, counters = { "Parry" } },
+		{ id = "Ryu", name = "Burning Star", head = 103617416328628, color = { 170, 170, 170 }, counters = { "Sweet Tooth" } },
+		{ id = "Sanji", name = "Mr Prince", head = 125479294273017, color = { 255, 230, 87 } },
+		{ id = "Walter", name = "World Class Candy Maker", head = 104251648141092, color = { 155, 223, 234 } },
+		{ id = "Invincible", name = "The Conquered", head = 101089066666765, color = { 43, 117, 255 } },
+		{ id = "MeatyMichael", name = "Meaty Michael", head = 18303618690, color = { 43, 117, 255 } },
+		{ id = "StardustCrusader", name = "Stardust Crusader", head = 136505645200132, color = { 43, 117, 255 } },
+		{ id = "Hakari", name = "Restless Gambler", head = 132523699170914, color = { 87, 255, 87 } },
+		{ id = "Higuruma", name = "日車 寛", head = 107055514369777, color = { 0, 0, 0 } },
+		{ id = "JohnSkillBuilder", name = "John Skill Builder", head = 140406224926445, color = { 255, 21, 251 } },
+		{ id = "HeianSukuna", name = "The disgraced one.", head = 113598852754072, color = { 170, 63, 49 } },
+		{ id = "Yuji", name = "Vessel", head = 79534633251029, color = { 60, 177, 255 } },
+	}
+
+	-- Every M1 that can be cancelled (hits 1-4, uptilts, air attack). Downslams are deliberately left out.
+	-- Keyed by the game's M1 folder. Anything the game adds later is picked up by the scan below.
+	local HIT_IDS = {
+		AirAttack = "84811909430445",
+		Default = "127314304761047 77891317857963 84446039611604 114159183912233 104908359526635",
+		Accelerator = "101101710876334 124127341057164 100901440555342 85853405255331",
+		Anubis = "92893455375455 78443495730840 123762736246826 81483118494377 81410141939407",
+		Byakuya = "140645882641121 137069238640994 131394523812440 102383361284969 76123601547347",
+		Reigen = "85692420698843 75662531587920 130769245088771 103631040324206 94322274666357",
+		Chara = "107867399798954 134486729011918 77034551070437 83150158223563 97197916631161",
+		Edgerunner = "102875041440001 134933697595606 91251938763353 133137041054089 104687221695130",
+		EdgerunnerMech = "120534194540154 101892660119221 73321604360302",
+		EdgerunnerUlt = "82042973411933 86749958165677 104421036490446",
+		Edward = "122255161541969 123536288219679 103378423517072 78094426361254 111747193704363 117323653713532"
+			.. " 138868874756378 127326087751858 106519260820499 96114472595953 119718596152495 98918529373953"
+			.. " 101125032367802 75285823449314 99190761366188 110124002061241 122390322799933 98547993648188"
+			.. " 119504787531296 133859346678393 74034673320347 102267879051619 118084762184579 76418450257301",
+		Esdeath = "73434910089889 135203467819750 83583402503905 90852995742043",
+		Garou = "102183168859385 90449270245599 126322683264937 82337015970735",
+		GeburaRedMist = "73817809076151 91084371269684 84000550042990 82721318637234 99318741384429 132274824712740",
+		Guts = "128348142942769 103660558321769 89606315449850 135770623053954 121804456090043 107142901699579"
+			.. " 129853015921300 111391802807521 78048758746277 98814205853585 88617879006131",
+		HeianSukuna = "123755238106926 75126539914170 123348879179526 139579677949207 93222168011552",
+		Higuruma = "93445747486614 101839427815666 122978463622037 107475205979963",
+		Hornet = "131893897709436 134129845570461 97929415765630 124430020094189 115887612754837",
+		Invincible = "134991520038945 102436962106666 131996393815968 91032692082312 126646425809035",
+		Jimpee = "103896993933229 106223050416840 115646452820010 96455864978299",
+		JohnSkillBuilder = "88637553004334 136031609325321",
+		Kratos = "130573375727993 114333120271557 131141291261313 70618047941591 83265414209770 113978422458492"
+			.. " 74467323861948 112264192271783 91014732452187 71710507815231 110804273799167 124509785398074"
+			.. " 113533567296840 120048566272515 119732379976660 135476332821482 74941146446605",
+		Leon = "85153683224576 138870026305801 106506738999891 74182117094447",
+		MeatyMichael = "122418685662493 129795357696689 111990616612208 96751064863030 100727237576649",
+		Mithrix = "128332333129461 93322580333013 110226797290770 127062114452690 96899068968831",
+		Mori = "122575871777232 76418923922841 74960987180381 130431844517317 120212532321192 137726055612114"
+			.. " 116736602115551 103351049881854 104135364144784 75533535502728 87715931000832",
+		Ryu = "109467949691361 113754732125549 127525596184419 136975063483875",
+		Sanji = "125497502315079 117390198980353 101748021503413 105653444167860",
+		TimmyScythe = "90415158158902 103405601988286 102363188063056 88849877881478",
+		Yuji = "80864729715340 81302369328685 76454835912197 89343647742736 127992510113165 119253351121165"
+			.. " 133455045981901 126560974769842 76522873439254",
+		-- extra ids from the original list that are not in the game's M1 folders
+		Extra = "88637555004534 1349336979595606",
+	}
+
+	-- spawn animations: never something to block
+	local SPAWN_IDS = {
+		["17434156910"] = true, ["91963593935088"] = true, ["121531075303079"] = true, ["84898145821164"] = true,
+		["123521999706005"] = true, ["114517204401441"] = true, ["129261024488220"] = true,
+		["104767391158854"] = true, ["116847186572053"] = true,
+	}
+
+	local lookup = {} -- animation id -> true
+	local ignored = {} -- downslams and hit victims: never react
+	for _, list in pairs(HIT_IDS) do
+		for id in string.gmatch(list, "%d+") do
+			lookup[id] = true
+		end
+	end
+	do
+		local node = ReplicatedStorage:FindFirstChild("Animations")
+		for _, name in ipairs({ "Attacks", "Global", "M1" }) do
+			node = node and node:FindFirstChild(name)
+		end
+		for _, anim in ipairs(node and node:GetDescendants() or {}) do
+			if anim:IsA("Animation") then
+				local id = string.match(anim.AnimationId, "%d+")
+				local n = anim.Name
+				if id and (n:find("Down") or n:find("Victim") or n == "Death") then
+					ignored[id] = true
+				elseif id and (n:match("^%d") or n == "Up" or n == "AirAttack") then
+					lookup[id] = true
+				end
+			end
+		end
+	end
+	-- ids from the original list that the game uses as downslams
+	ignored["95282539856835"] = true
+	ignored["79412347806358"] = true
+	for id in pairs(ignored) do
+		lookup[id] = nil
+	end
+
+	local byName, byId, names = {}, {}, {}
+	for _, c in ipairs(CHARACTERS) do
+		byName[c.name], byId[c.id] = c, c
+		names[#names + 1] = c.name
+		c.cfg = {
+			blockDelay = 0.1, blockHold = 0.15, blockDistance = 15,
+			counterDelay = 0, counterDistance = 15,
+		}
+	end
+
+	local defaults = {
+		blkBlock = false, blkCounter = false, blkSmart = true, blkDodge = false, blkKeyDodge = "", blkDodgeRecharge = 12, blkDodgeLead = 0.1, blkPingAdjust = true, blkSyncM1 = true, blkBlockLead = 0.05,
+		blkPrecise = false, blkShowBox = false, blkPreview = false,
+		blkPredict = false, blkShowRange = false, blkStretch = true, blkTurn = true,
+		blkRange = 50, blkPredictDelay = 0.1, blkBoxL = 8, blkBoxH = 10, blkBoxW = 8.25,
+		blkStretchHold = 0.15, blkTurnHold = 0.15,
+	}
+	for k, v in pairs(defaults) do
+		state[k] = v
+	end
+
+	local dead = false
+	local conns = {}
+	local heldKeys = {}
+	local oneShot = { armed = false } -- the Perfect Dodge key; the real object is built further down
+	local boxes, boxState, dashes, predicted, watched = {}, {}, {}, {}, {}
+	local boxFolder, previewBox, rangePart
+	local selected = byId.Gojo
+
+	local function connect(signal, fn)
+		local c = signal:Connect(fn)
+		conns[#conns + 1] = c
+		return c
+	end
+
+	----------------------------------------------------------------------------------------------------------------
+	-- Game state
+	----------------------------------------------------------------------------------------------------------------
+	local function repAttr(name)
+		local rep = LocalPlayer:FindFirstChild("Replication")
+		return rep and rep:GetAttribute(name)
+	end
+
+	local function currentCharacter()
+		local n = repAttr("CurrentCharacter")
+		if type(n) ~= "string" or n == "" then
+			local combat = getCombat()
+			n = combat and combat.CurrentCharacter
+		end
+		return byId[n]
+	end
+
+	local function inUltimate()
+		return repAttr("Ultimate") and true or false
+	end
+
+	-- A counter counts only while the move is in your live moveset (so ult-only counters work by themselves)
+	-- and is not on cooldown. Returns the move name and the key the game bound to it.
+	local function findCounter()
+		local c = currentCharacter()
+		local combat = getCombat()
+		if not (c and c.counters and combat and combat.Attacks) then
+			return nil
+		end
+		for _, move in ipairs(c.counters) do
+			local attack = combat.Attacks[move]
+			if attack and typeof(attack.Key) == "EnumItem" and attack.Key.EnumType == Enum.KeyCode
+				and not (combat.Cooldowns and combat.Cooldowns[move]) then
+				return move, attack.Key
+			end
+		end
+		return nil
+	end
+
+	local function blockKey()
+		local combat = getCombat()
+		local attack = combat and combat.Attacks and combat.Attacks.Block
+		if attack and typeof(attack.Key) == "EnumItem" and attack.Key.EnumType == Enum.KeyCode then
+			return attack.Key
+		end
+		return BLOCK_KEY
+	end
+
+	----------------------------------------------------------------------------------------------------------------
+	-- Input
+	----------------------------------------------------------------------------------------------------------------
+	local function sendKey(key, down)
+		local ok, err = pcall(VirtualInputManager.SendKeyEvent, VirtualInputManager, down, key, false, game)
+		if not ok then
+			warn("[Max's Blocker] can't send", key.Name, err)
+		end
+		heldKeys[key] = down or nil
+	end
+
+	local hitCount = 0
+	do
+		local healthConn
+		local function watchHealth(char)
+			if healthConn then
+				healthConn:Disconnect()
+			end
+			local hum = char:WaitForChild("Humanoid", 10)
+			if not hum or dead then
+				return
+			end
+			local last = hum.Health
+			healthConn = connect(hum.HealthChanged, function(h)
+				if h < last then
+					hitCount += 1
+				end
+				last = h
+			end)
+		end
+		if LocalPlayer.Character then
+			task.spawn(watchHealth, LocalPlayer.Character)
+		end
+		connect(LocalPlayer.CharacterAdded, function(char)
+			task.spawn(watchHealth, char)
+		end)
+	end
+
+	-- original behaviour ("Improved blocking" off): every attack gets its own press
+	local function pressBlockOriginal(key, hold)
+		local attempts = 0
+		while not dead do
+			local start, hits, gotHit = os.clock(), hitCount, false
+			sendKey(key, true)
+			while os.clock() - start < hold do
+				if dead then
+					return
+				end
+				if hitCount ~= hits then
+					gotHit = true
+					break
+				end
+				task.wait()
+			end
+			if heldKeys[key] then
+				sendKey(key, false)
+			end
+			if not gotHit or attempts >= MAX_REBLOCKS then
+				return
+			end
+			attempts += 1
+			task.wait(REBLOCK_GAP)
+		end
+	end
+
+	-- improved: one owner of the block key; a new attack extends the hold instead of a second thread releasing it early
+	local blockUntil, blockRunning = 0, false
+	local function doBlock(hold)
+		if oneShot.armed then
+			return -- a block would eat the hit the armed dodge is waiting for
+		end
+		if dead then
+			return
+		end
+		local key = blockKey()
+		if not state.blkSmart then
+			task.spawn(pressBlockOriginal, key, hold)
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then
+			return -- typing in chat: don't type the block key
+		end
+		blockUntil = math.max(blockUntil, os.clock() + hold)
+		if blockRunning then
+			return
+		end
+		blockRunning = true
+		task.spawn(function()
+			local attempts = 0
+			while not dead and os.clock() < blockUntil do
+				local hits = hitCount
+				sendKey(key, true)
+				local rehold = false
+				while not dead and os.clock() < blockUntil do
+					if hitCount ~= hits and attempts < MAX_REBLOCKS then
+						rehold = true
+						break
+					end
+					task.wait()
+				end
+				sendKey(key, false)
+				if not rehold then
+					break
+				end
+				attempts += 1
+				task.wait(REBLOCK_GAP)
+				if blockUntil > 0 then
+					blockUntil = math.max(blockUntil, os.clock() + hold)
+				end
+			end
+			blockRunning = false
+		end)
+	end
+
+	local lastCounter = 0
+	local function doCounter()
+		if oneShot.armed then
+			return false
+		end
+		local move, key = findCounter()
+		if not move or dead or os.clock() - lastCounter < 0.3 or UserInputService:GetFocusedTextBox() then
+			return false
+		end
+		lastCounter = os.clock()
+		if state.blkSmart then
+			blockUntil = 0
+			local bk = blockKey()
+			if heldKeys[bk] then
+				sendKey(bk, false)
+			end
+		end
+		task.spawn(function()
+			sendKey(key, true)
+			task.wait(COUNTER_HOLD)
+			sendKey(key, false)
+		end)
+		return true
+	end
+
+	----------------------------------------------------------------------------------------------------------------
+	-- Precise boxes
+	----------------------------------------------------------------------------------------------------------------
+	local function getRoot(model)
+		return model:FindFirstChild("HumanoidRootPart")
+	end
+
+	local function isMine(model)
+		return model == LocalPlayer.Character or model.Name == LocalPlayer.Name
+	end
+
+	local function dashExtras(model)
+		local dash = dashes[model]
+		if not dash then
+			return 0, 0, 0, 0
+		end
+		local now = os.clock()
+		if dash.track and dash.track.IsPlaying then
+			dash.untilTime = now + CFG.DASH_HOLD
+		elseif now >= dash.untilTime then
+			dashes[model] = nil
+			return 0, 0, 0, 0
+		end
+		return CFG.DASH_EXTRA_WIDTH, CFG.DASH_EXTRA_LENGTH, CFG.DASH_EXTRA_BACK, CFG.DASH_EXTRA_DOWN
+	end
+
+	local function newPart(name, color, transparency, parent)
+		local p = Instance.new("Part")
+		p.Name, p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = name, true, false, false, false, false
+		p.Color, p.Material, p.Transparency = color, Enum.Material.SmoothPlastic, transparency
+		p.Parent = parent
+		return p
+	end
+
+	local function updateBox(model, box)
+		local root = getRoot(model)
+		if not root then
+			return
+		end
+		local st = boxState[model]
+		if not st then
+			st = { stretch = 0, hold = 0, turn = 0, turnDir = 1, turnHold = 0, turnRate = 0,
+				side = 0, sideDir = 1, sideHold = 0, fall = 0, fallHold = 0 }
+			boxState[model] = st
+		end
+		local now = os.clock()
+		local ping = LocalPlayer:GetNetworkPing()
+		local lead = ping * 2 + CFG.BOX_STRETCH_PADDING
+		local velocity = root.AssemblyLinearVelocity
+
+		-- forward stretch while they run straight
+		local target = 0
+		if state.blkStretch then
+			local flat = Vector3.new(velocity.X, 0, velocity.Z)
+			local speed = flat.Magnitude
+			local forward = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+			if speed >= CFG.BOX_STRETCH_MIN_SPEED and forward.Magnitude > 0.001 then
+				local straight = flat.Unit:Dot(forward.Unit)
+				if straight >= CFG.BOX_STRAIGHT_RATIO then
+					target = math.min(speed * straight * lead, CFG.BOX_STRETCH_MAX)
+				end
+			end
+		end
+		if not state.blkStretch then
+			st.stretch, st.hold = 0, 0
+		elseif target > 0 then
+			st.stretch += (target - st.stretch) * 0.35
+			st.hold = now + state.blkStretchHold
+		elseif now >= st.hold then
+			st.stretch *= 0.65
+			if st.stretch < 0.01 then st.stretch = 0 end
+		end
+		local length = state.blkBoxL + st.stretch
+
+		-- turning: widen toward the side they turn to
+		local look = root.CFrame.LookVector
+		local yaw = math.atan2(-look.X, -look.Z)
+		local lastYaw, lastTime = st.lastYaw, st.lastTime
+		st.lastYaw, st.lastTime = yaw, now
+		local turnOn = state.blkStretch and state.blkTurn
+		local turnTarget, turnSign = 0, 1
+		if lastYaw then
+			local dt = math.max(now - lastTime, 1 / 240)
+			local diff = (yaw - lastYaw + math.pi) % (2 * math.pi) - math.pi
+			st.turnRate += (diff / dt - st.turnRate) * 0.5
+			if turnOn and math.abs(st.turnRate) >= CFG.BOX_TURN_MIN_SPEED then
+				turnTarget = math.min(math.abs(st.turnRate) * lead * length, CFG.BOX_TURN_MAX)
+				turnSign = st.turnRate > 0 and 1 or -1
+			end
+		end
+		if not turnOn then
+			st.turn, st.turnHold = 0, 0
+		elseif turnTarget > 0 then
+			if turnSign ~= st.turnDir then st.turn = 0 end
+			st.turnDir = turnSign
+			st.turn += (turnTarget - st.turn) * 0.35
+			st.turnHold = now + state.blkTurnHold
+		elseif now >= st.turnHold then
+			st.turn *= 0.65
+			if st.turn < 0.01 then st.turn = 0 end
+		end
+
+		-- side dash / strafe
+		local pos = root.Position
+		local measured = Vector3.zero
+		if st.lastPos then
+			measured = (pos - st.lastPos) / math.max(now - st.moveTime, 1 / 240)
+			if measured.Magnitude > 300 then measured = Vector3.zero end
+		end
+		st.lastPos, st.moveTime = pos, now
+
+		local sideTarget, sideSign = 0, 1
+		if state.blkStretch then
+			local right = root.CFrame.RightVector * Vector3.new(1, 0, 1)
+			if right.Magnitude > 0.001 then
+				right = right.Unit
+				local latA = velocity.X * right.X + velocity.Z * right.Z
+				local latB = measured.X * right.X + measured.Z * right.Z
+				local source = math.abs(latA) > math.abs(latB) and velocity or measured
+				local lateral = math.abs(latA) > math.abs(latB) and latA or latB
+				local flatSpeed = Vector3.new(source.X, 0, source.Z).Magnitude
+				if math.abs(lateral) >= CFG.BOX_SIDE_MIN_SPEED and flatSpeed > 0
+					and math.abs(lateral) / flatSpeed >= CFG.BOX_SIDE_RATIO then
+					sideTarget = math.min(math.abs(lateral) * lead, CFG.BOX_SIDE_MAX)
+					sideSign = lateral > 0 and -1 or 1
+				end
+			end
+		end
+		if not state.blkStretch then
+			st.side, st.sideHold = 0, 0
+		elseif sideTarget > 0 then
+			if sideSign ~= st.sideDir then st.side = 0 end
+			st.sideDir = sideSign
+			st.side += (sideTarget - st.side) * 0.5
+			st.sideHold = now + state.blkStretchHold
+		elseif now >= st.sideHold then
+			st.side *= 0.65
+			if st.side < 0.01 then st.side = 0 end
+		end
+
+		-- falling: stretch downward
+		local fallTarget = 0
+		if state.blkStretch then
+			local vy = math.min(velocity.Y, measured.Y)
+			if -vy >= CFG.BOX_FALL_MIN_SPEED then
+				fallTarget = math.min(-vy * lead, CFG.BOX_FALL_MAX)
+			end
+		end
+		if not state.blkStretch then
+			st.fall, st.fallHold = 0, 0
+		elseif fallTarget > 0 then
+			st.fall += (fallTarget - st.fall) * 0.5
+			st.fallHold = now + state.blkStretchHold
+		elseif now >= st.fallHold then
+			st.fall *= 0.65
+			if st.fall < 0.01 then st.fall = 0 end
+		end
+
+		local leftExt, rightExt = 0, 0
+		if st.turnDir == 1 then leftExt = st.turn else rightExt = st.turn end
+		if st.sideDir == 1 then leftExt = math.max(leftExt, st.side) else rightExt = math.max(rightExt, st.side) end
+
+		local dashW, dashL, dashBack, dashDown = dashExtras(model)
+		dashDown += st.fall
+		local frontLength = length + dashL
+		local size = Vector3.new(state.blkBoxW + leftExt + rightExt + dashW, state.blkBoxH + dashDown, frontLength + dashBack)
+		if box.Size ~= size then
+			box.Size = size
+		end
+		box.CFrame = root.CFrame * CFrame.new((rightExt - leftExt) / 2, -dashDown / 2, BOX_BACK + (dashBack - frontLength) / 2)
+	end
+
+	local function ensureBox(model)
+		if dead or boxes[model] or isMine(model) then
+			return
+		end
+		if not boxFolder or not boxFolder.Parent then
+			boxFolder = Instance.new("Folder")
+			boxFolder.Name = "AnimationDetectorBoxes"
+			boxFolder.Parent = workspace
+		end
+		local box = newPart("PreciseBox", Color3.fromRGB(255, 80, 80), state.blkShowBox and 0.7 or 1, nil)
+		boxes[model] = box
+		updateBox(model, box)
+		box.Parent = boxFolder
+	end
+
+	local function removeBox(model)
+		if boxes[model] then
+			boxes[model]:Destroy()
+			boxes[model] = nil
+		end
+		boxState[model], dashes[model] = nil, nil
+	end
+
+	local function syncBoxes()
+		if state.blkPrecise or state.blkShowBox then
+			for model in pairs(watched) do
+				ensureBox(model)
+			end
+			for _, box in pairs(boxes) do
+				box.Transparency = state.blkShowBox and 0.7 or 1
+			end
+		else
+			for model in pairs(boxes) do
+				removeBox(model)
+			end
+		end
+	end
+
+	local overlapParams = OverlapParams.new()
+	overlapParams.FilterType = Enum.RaycastFilterType.Include
+	local function insideBox(model)
+		local box, mine = boxes[model], LocalPlayer.Character
+		if not (box and box.Parent and mine) then
+			return false
+		end
+		overlapParams.FilterDescendantsInstances = { mine }
+		return #workspace:GetPartsInPart(box, overlapParams) > 0
+	end
+
+	----------------------------------------------------------------------------------------------------------------
+	-- Triggering
+	----------------------------------------------------------------------------------------------------------------
+	local function schedule(delay, fn)
+		if delay <= 0 then
+			fn()
+		else
+			task.delay(delay, fn)
+		end
+	end
+
+	local function allowed(model)
+		if dead or (state.blkPrecise and not insideBox(model)) then
+			return false
+		end
+		return true
+	end
+
+	local function inRange(distance, limit)
+		return state.blkPrecise or distance <= limit
+	end
+
+	-- true when the attack animation was stopped before its natural end (feint, cancel, they got hit)
+	local function wasCancelled(animTrack, startedAt)
+		return state.blkSmart and not animTrack.IsPlaying
+			and animTrack.Length > 0 and os.clock() - startedAt < animTrack.Length / math.max(animTrack.Speed, 1) - 0.05
+	end
+
+	local dodgeSide = "Left"
+	local lastDodgeAt, lastSentAt = -math.huge, -math.huge
+	-- The server never says when the next perfect dodge is allowed, so "ready" is the time since the last
+	-- confirmed one (Dodge Recharge slider).
+	local function dodgeReady()
+		return os.clock() - lastDodgeAt >= state.blkDodgeRecharge
+	end
+
+	local function watchDodgeRemote(remote)
+		if remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent") then
+			connect(remote.OnClientEvent, function(effect, action, name, stop)
+				if effect == "Edgerunner/Sandevistan" and action == "DoPerfectDodge" and (name == LocalPlayer.Character or name == LocalPlayer.Name) and not stop -- the game sends the character model
+					and os.clock() - lastSentAt < 1.2 then -- not from a side dash you pressed yourself
+					lastDodgeAt = os.clock()
+					if oneShot.confirm then
+						oneShot.confirm()
+					end
+				end
+			end)
+		end
+	end
+	do
+		local folder = ReplicatedStorage:FindFirstChild("Remotes")
+		folder = folder and folder:FindFirstChild("Replication")
+		if folder then
+			for _, remote in ipairs(folder:GetDescendants()) do
+				watchDodgeRemote(remote)
+			end
+			connect(folder.DescendantAdded, watchDodgeRemote)
+		else
+			warn("[Max's Blocker] replication remotes not found; the dodge dot will stay green")
+		end
+	end
+
+	local function doDodge()
+		local dash = getDash()
+		local remote = dash and dash.LuaPlayer.Remotes.Combat:FindFirstChild("AttackInput")
+		if not remote then
+			return false
+		end
+		dodgeSide = dodgeSide == "Left" and "Right" or "Left"
+		lastSentAt = os.clock()
+		remote:FireServer("Dash", true, { DashDirection = dodgeSide })
+		return true
+	end
+
+	-- "Data Ping" is the round trip in ms (measured here: about twice GetNetworkPing, which is one way)
+	local roundTrip = 0
+	local function readPing()
+		local ok, ms = pcall(function()
+			return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+		end)
+		roundTrip = (ok and ms > 0 and ms < 2000) and ms / 1000 or LocalPlayer:GetNetworkPing() * 2
+	end
+	readPing()
+	task.spawn(function()
+		while not dead do
+			task.wait(1)
+			readPing()
+		end
+	end)
+	local function pingSeconds()
+		return state.blkPingAdjust and roundTrip or 0
+	end
+
+	-- blocks on the animation's own hit marker, so slow and fast M1s each get their own timing.
+	-- Returns false when the animation has no marker (the fixed Block Delay is used then).
+	local function syncedBlock(model, animTrack, id)
+		local marks = state.blkSyncM1 and id and oneShot.marks and oneShot.marks(id)
+		if not marks then
+			return false
+		end
+		local first, last = marks[1].t, marks[#marks].t
+		task.spawn(function()
+			local started = os.clock()
+			while not dead and animTrack.IsPlaying and os.clock() - started < 4 do
+				local speed = animTrack.Speed
+				if speed > 0.05 and (first - animTrack.TimePosition) / speed <= pingSeconds() + state.blkBlockLead then
+					if state.blkBlock and allowed(model) then
+						doBlock(math.max(selected.cfg.blockHold,
+							(last - first) / speed + pingSeconds() + state.blkBlockLead + 0.1))
+					end
+					return
+				end
+				task.wait()
+			end
+		end)
+		return true
+	end
+
+	local function trigger(model, distance, id, animTrack)
+		if oneShot.armed then
+			return
+		end
+		local cfg = selected.cfg
+		local extra = id and CFG.EXTRA_DELAY_IDS[id] or 0
+		local startedAt = os.clock()
+
+		local function blockLater()
+			if state.blkBlock and inRange(distance, cfg.blockDistance) then
+				if syncedBlock(model, animTrack, id) then
+					return
+				end
+				schedule(cfg.blockDelay + extra - (os.clock() - startedAt), function()
+					if state.blkBlock and allowed(model) and not wasCancelled(animTrack, startedAt) then
+						doBlock(cfg.blockHold)
+					end
+				end)
+			end
+		end
+
+		if state.dodgeLive and dodgeReady() and inRange(distance, cfg.blockDistance) then
+			schedule(cfg.blockDelay + extra, function()
+				if state.dodgeLive and allowed(model) and not wasCancelled(animTrack, startedAt) then
+					if not (dodgeReady() and doDodge()) then
+						blockLater()
+					end
+				end
+			end)
+			return
+		end
+
+		local counterPlanned = state.blkCounter and findCounter() ~= nil and inRange(distance, cfg.counterDistance)
+		if counterPlanned then
+			schedule(cfg.counterDelay + extra, function()
+				if not state.blkCounter or wasCancelled(animTrack, startedAt) then
+					return
+				end
+				if not (allowed(model) and doCounter()) and state.blkSmart then
+					blockLater() -- counter not possible after all: block instead
+				end
+			end)
+			if state.blkSmart then
+				return
+			end
+		end
+		blockLater()
+	end
+
+	connect(RunService.Heartbeat, function()
+		if state.blkPrecise or state.blkShowBox then
+			for model, box in pairs(boxes) do
+				updateBox(model, box)
+			end
+		end
+		if dead or oneShot.armed or not (state.blkPredict and state.blkPrecise) then
+			return
+		end
+		local now = os.clock()
+		for model, rec in pairs(predicted) do
+			local age = now - rec.start
+			if age > PREDICT_MAX_AGE or not model.Parent or not rec.track.IsPlaying then
+				predicted[model] = nil
+			elseif not rec.fired and insideBox(model) then
+				rec.fired = true
+				if state.dodgeLive and dodgeReady() then
+					schedule(state.blkPredictDelay + rec.extra - age, function()
+						if not (rec.dead or dead) and state.dodgeLive and allowed(model) then
+							doDodge()
+						end
+					end)
+					continue
+				end
+				local countered = state.blkCounter and doCounter()
+				if not (countered and state.blkSmart) and not (state.blkBlock and syncedBlock(model, rec.track, rec.id)) then
+					schedule(state.blkPredictDelay + rec.extra - age, function()
+						if rec.dead or dead or not (state.blkPredict and state.blkBlock) or not allowed(model) then
+							return
+						end
+						doBlock(selected.cfg.blockHold)
+					end)
+				end
+			end
+		end
+	end)
+
+	local function onAnimationPlayed(model, animTrack)
+		local animation = animTrack.Animation
+		if dead or not animation then
+			return
+		end
+		local id = string.match(animation.AnimationId, "%d+")
+		if id and CFG.DASH_IDS[id] then
+			dashes[model] = { track = animTrack, untilTime = os.clock() + CFG.DASH_HOLD }
+			return
+		end
+		if not (state.blkBlock or state.blkCounter or state.dodgeLive) then
+			return
+		end
+		if id and (SPAWN_IDS[id] or ignored[id]) then
+			return
+		end
+		local mine = isMine(model)
+		if mine and state.blkSmart then
+			return -- your own attacks never make you block
+		end
+
+		local known = id and lookup[id]
+		if not known then
+			local name = string.lower(animation.Name .. " " .. animTrack.Name)
+			if not name:find("down") then
+				for _, pattern in ipairs(NAME_MATCHES) do
+					if name:find(pattern, 1, true) then
+						known = true
+						break
+					end
+				end
+			end
+		end
+		if not known then
+			return -- only M1s are ever reacted to
+		end
+
+		local myRoot = LocalPlayer.Character and getRoot(LocalPlayer.Character)
+		local theirRoot = getRoot(model)
+		if not (myRoot and theirRoot) then
+			return
+		end
+		local offset = myRoot.Position - theirRoot.Position
+		if state.blkPredict and state.blkPrecise then
+			local reach = state.blkRange + PREDICT_RUN_IN
+			if not mine and math.abs(offset.X) <= reach and math.abs(offset.Y) <= reach and math.abs(offset.Z) <= reach then
+				if predicted[model] then
+					predicted[model].dead = true
+				end
+				predicted[model] = { id = id, track = animTrack, start = os.clock(), fired = false,
+					extra = id and CFG.EXTRA_DELAY_IDS[id] or 0 }
+			end
+		else
+			trigger(model, offset.Magnitude, id, animTrack)
+		end
+	end
+
+	local modelConns = {}
+	local function unwatch(model)
+		for _, c in ipairs(modelConns[model] or {}) do
+			c:Disconnect()
+		end
+		modelConns[model], watched[model], predicted[model] = nil, nil, nil
+		removeBox(model)
+	end
+
+	local function watchModel(model)
+		if dead or watched[model] then
+			return
+		end
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if not hum then
+			return
+		end
+		local animator = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5)
+		if not animator or dead or watched[model] or not model.Parent then
+			return
+		end
+		watched[model] = true
+		if state.blkPrecise or state.blkShowBox then
+			ensureBox(model)
+		end
+		modelConns[model] = {
+			animator.AnimationPlayed:Connect(function(animTrack)
+				onAnimationPlayed(model, animTrack)
+			end),
+			model.AncestryChanged:Connect(function()
+				if not model:IsDescendantOf(workspace) then
+					unwatch(model)
+				end
+			end),
+		}
+	end
+
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("Humanoid") and d.Parent then
+			task.spawn(watchModel, d.Parent)
+		end
+	end
+	connect(workspace.DescendantAdded, function(d)
+		if d:IsA("Humanoid") and d.Parent then
+			task.spawn(watchModel, d.Parent)
+		end
+	end)
+
+	----------------------------------------------------------------------------------------------------------------
+	-- UI
+	----------------------------------------------------------------------------------------------------------------
+	local function guiRoots()
+		local roots = {}
+		local ok, h = pcall(function()
+			return gethui()
+		end)
+		if ok and h then
+			roots[1] = h
+		end
+		roots[#roots + 1] = game:GetService("CoreGui")
+		roots[#roots + 1] = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		return roots
+	end
+
+	-- Rayfield names each element's frame after the element
+	local function findElement(name)
+		for _, root in ipairs(guiRoots()) do
+			local ok, list = pcall(root.GetDescendants, root)
+			for _, d in ipairs(ok and list or {}) do
+				if d.Name == name and d:IsA("Frame") and d.Parent and d.Parent:IsA("ScrollingFrame") then
+					return d
+				end
+			end
+		end
+		return nil
+	end
+
+	BlockerTab:CreateSection("Character")
+	local status = BlockerTab:CreateParagraph({ Title = "Status", Content = "..." })
+
+	local charSliders = {}
+	local counterElements = {}
+	local applyingCharacter = false
+	local charDropdown
+	local dodgeElements = {}
+
+	local function applyCharacter(c)
+		selected = c
+		applyingCharacter = true
+		for _, s in ipairs(charSliders) do
+			pcall(s.ctrl.Set, s.ctrl, c.cfg[s.key])
+		end
+		applyingCharacter = false
+		for _, element in ipairs(counterElements) do
+			element.Visible = c.counters ~= nil
+		end
+		for _, element in ipairs(dodgeElements) do
+			element.Visible = c.id == "Edgerunner"
+		end
+	end
+
+	charDropdown = BlockerTab:CreateDropdown({
+		Name = "Blocker Character",
+		Options = names,
+		CurrentOption = { selected.name },
+		MultipleOptions = false,
+		Callback = function(opt)
+			local c = byName[type(opt) == "table" and opt[1] or opt]
+			if c and c ~= selected then
+				applyCharacter(c)
+			end
+		end,
+	})
+
+	-- head image and the character's menu colour on every dropdown row
+	task.spawn(function()
+		local element = findElement("Blocker Character")
+		local list = element and element:FindFirstChild("List")
+		if not list then
+			warn("[Max's Blocker] dropdown rows not found; showing names only")
+			return
+		end
+		for _, row in ipairs(list:GetChildren()) do
+			local c = byName[row.Name]
+			local title = c and row:FindFirstChild("Title")
+			if title and not row:FindFirstChild("BlkHead") then
+				local color = Color3.fromRGB(c.color[1], c.color[2], c.color[3])
+				local z = title.ZIndex
+
+				local glow = Instance.new("Frame")
+				glow.Name = "BlkGlow"
+				glow.BackgroundColor3 = color
+				glow.BorderSizePixel = 0
+				glow.Size = UDim2.new(0.55, 0, 1, 0)
+				glow.ZIndex = z
+				local gradient = Instance.new("UIGradient")
+				gradient.Transparency = NumberSequence.new(0.55, 1)
+				gradient.Parent = glow
+				Instance.new("UICorner", glow).CornerRadius = UDim.new(0, 6)
+				glow.Parent = row
+
+				local head = Instance.new("ImageLabel")
+				head.Name = "BlkHead"
+				head.BackgroundTransparency = 1
+				head.Image = "rbxassetid://" .. tostring(c.head)
+				head.AnchorPoint = Vector2.new(0, 0.5)
+				head.Position = UDim2.new(0, 8, 0.5, 0)
+				head.Size = UDim2.fromOffset(26, 26)
+				head.ZIndex = z + 1
+				head.Parent = row
+
+				title.ZIndex = z + 1
+				title.Position = title.Position + UDim2.fromOffset(32, 0)
+			end
+		end
+	end)
+
+	-- The on/off settings live in three multi-select dropdowns. Each one is still its own state key with its own
+	-- CFG_MGR binding, so saved configs and the hub's "switch everything off" keep working.
+	local menus, flagHooks = {}, {}
+	local syncingMenus = false
+
+	local function selectedLabels(menu)
+		local list = {}
+		for _, item in ipairs(menu.items) do
+			if state[item[2]] then
+				list[#list + 1] = item[1]
+			end
+		end
+		return list
+	end
+
+	local function syncMenus()
+		syncingMenus = true
+		for _, menu in ipairs(menus) do
+			pcall(menu.ctrl.Set, menu.ctrl, selectedLabels(menu))
+		end
+		syncingMenus = false
+	end
+
+	local function applyFlag(key, on)
+		state[key] = on
+		local hook = flagHooks[key]
+		if hook then
+			hook(on)
+		end
+	end
+
+	-- Predict only works on the Precise boxes, so the two are linked in both directions.
+	flagHooks.blkPrecise = function(on)
+		if not on and state.blkPredict then
+			applyFlag("blkPredict", false)
+		end
+		syncBoxes()
+	end
+	flagHooks.blkShowBox = syncBoxes
+	flagHooks.blkPredict = function(on)
+		table.clear(predicted)
+		if on and not state.blkPrecise then
+			applyFlag("blkPrecise", true)
+		end
+	end
+	flagHooks.blkPreview = function(on)
+		if not on and previewBox then
+			previewBox:Destroy()
+			previewBox = nil
+			if LocalPlayer.Character then
+				boxState[LocalPlayer.Character] = nil
+			end
+		end
+	end
+
+	local function onMenu(menu, opt)
+		if syncingMenus then
+			return
+		end
+		local picked = {}
+		for _, label in ipairs(type(opt) == "table" and opt or { opt }) do
+			picked[label] = true
+		end
+		local changed = {}
+		for _, item in ipairs(menu.items) do
+			local on = picked[item[1]] == true
+			if on ~= (state[item[2]] == true) then
+				changed[#changed + 1] = { item[2], on }
+			end
+		end
+		for _, change in ipairs(changed) do
+			local key, on = change[1], change[2]
+			applyFlag(key, on)
+			-- the range box is only drawn while Predict runs
+			if key == "blkShowRange" and on and not state.blkPredict then
+				applyFlag("blkPredict", true)
+			elseif key == "blkPredict" and not on then
+				applyFlag("blkShowRange", false)
+			end
+		end
+		syncMenus()
+	end
+
+	local function flagMenu(name, items)
+		local menu = { items = items }
+		local labels = {}
+		for i, item in ipairs(items) do
+			labels[i] = item[1]
+			local key = item[2]
+			reg(key, "Toggle", {
+				Set = function(_, value)
+					applyFlag(key, value == true)
+					syncMenus()
+				end,
+			})
+		end
+		menu.ctrl = BlockerTab:CreateDropdown({
+			Name = name,
+			Options = labels,
+			CurrentOption = selectedLabels(menu),
+			MultipleOptions = true,
+			Callback = function(opt)
+				onMenu(menu, opt)
+			end,
+		})
+		menus[#menus + 1] = menu
+	end
+
+	local function charSlider(name, key, minV, maxV, step, suffix)
+		local ctrl = BlockerTab:CreateSlider({
+			Name = name,
+			Range = { minV, maxV },
+			Increment = step,
+			Suffix = suffix,
+			CurrentValue = selected.cfg[key],
+			Callback = function(v)
+				if not applyingCharacter then
+					selected.cfg[key] = math.floor(v * 100 + 0.5) / 100
+				end
+			end,
+		})
+		charSliders[#charSliders + 1] = { ctrl = ctrl, key = key }
+	end
+
+	BlockerTab:CreateSection("Toggles")
+	flagMenu("Actions", {
+		{ "Block", "blkBlock" },
+		{ "Counter", "blkCounter" },
+		{ "Precise (Recommended)", "blkPrecise" },
+		{ "Predict", "blkPredict" },
+	})
+	flagMenu("Behaviour", {
+		{ "Improved Blocking", "blkSmart" },
+		{ "Stretch Box (Use With Predict)", "blkStretch" },
+		{ "Stretch On Turn", "blkTurn" },
+	})
+	flagMenu("Visuals", {
+		{ "Show Box", "blkShowBox" },
+		{ "Preview Box On Me", "blkPreview" },
+		{ "Show Range Box", "blkShowRange" },
+	})
+
+	addToggle(BlockerTab, "Perfect Dodge", "blkDodge")
+	addKeybindButton(BlockerTab, "Perfect Dodge Key", "blkKeyDodge")
+	addSlider(BlockerTab, "Dodge Recharge", "blkDodgeRecharge", 0, 30, 0.5, nil, " s")
+	addSlider(BlockerTab, "Dodge Lead", "blkDodgeLead", 0, 0.5, 0.01, nil, " s")
+
+	BlockerTab:CreateSection("Timing")
+	addToggle(BlockerTab, "Ping Adjust", "blkPingAdjust")
+	addToggle(BlockerTab, "Sync M1 Timing", "blkSyncM1")
+	addSlider(BlockerTab, "Block Lead", "blkBlockLead", 0, 0.3, 0.01, nil, " s")
+
+	local function canDodgeNow()
+		local char = LocalPlayer.Character
+		return char ~= nil and repAttr("CurrentCharacter") == "Edgerunner" and not char:GetAttribute("Mech")
+	end
+	-- One-shot dodge: the key arms it, the next threat about to land is side-dashed, then it disarms.
+	-- Hit times are the hit markers inside the game's own attack animations (read at runtime, place version 11172).
+	do
+		local function createOneShotDodge(env)
+			local ReplicatedStorage = game:GetService("ReplicatedStorage")
+			local HttpService = game:GetService("HttpService")
+			local RunService = game:GetService("RunService")
+			local ClipProvider = game:GetService("AnimationClipProvider")
+			local LocalPlayer = game:GetService("Players").LocalPlayer
+
+			-- reach and radius values are uncalibrated: the server's real hitboxes are not visible to the client
+			local CFG = {
+				range = { melee = 15, area = 25, ranged = 100 },
+				rangedAim = 0.9, projectileRadius = 6, maxProjectileSpeed = 2000,
+				learnRange = 25, learnMaxTime = 6, file = "JSD_dodge_timings.json",
+			}
+
+			local api = { armed = false }
+			local paths, info, learned = {}, {}, {}
+			local handled = setmetatable({}, { __mode = "k" })
+			local seen = setmetatable({}, { __mode = "k" })
+			local conns, dead = {}, false
+			local pendingUntil = 0
+
+			pcall(function()
+				learned = HttpService:JSONDecode(readfile(CFG.file))
+			end)
+
+			local function classify(name, value)
+				local label = string.lower(name)
+				if label == "function" or label == "event" then
+					label = string.lower(tostring(value))
+					if not (label:match("^hitbox") or label:match("^slam")) then
+						return nil
+					end
+				end
+				if label == "hitboxstop" or label == "hitend" or label == "hit_end" or label == "stophit" or label == "endhit" then
+					return nil
+				end
+				if label == "shoot" or label == "fire" then
+					return "ranged"
+				elseif label:find("slam") then
+					return "area"
+				elseif label:match("^hit") or label:match("hit%d*$") or label:find("stab") then
+					return "melee"
+				end
+				return nil
+			end
+
+			local loading = {}
+			local function load(id)
+				if info[id] or loading[id] or not paths[id] then
+					return
+				end
+				loading[id] = true
+				task.spawn(function()
+					local path = string.lower(paths[id])
+					local leaf = path:match("[^/]*$")
+					local ok, clip = pcall(ClipProvider.GetAnimationClipAsync, ClipProvider, "rbxassetid://" .. id)
+					loading[id] = nil
+					if not (ok and clip:IsA("KeyframeSequence")) then
+						return
+					end
+					local marks = {}
+					local victim = path:find("victim") or path:find("enemy")
+					local cinematic = leaf:find("finisher") or leaf:find("success") or leaf:find("lose")
+					if not (victim or cinematic) then
+						for _, keyframe in ipairs(clip:GetKeyframes()) do
+							for _, marker in ipairs(keyframe:GetMarkers()) do
+								local kind = classify(marker.Name, marker.Value)
+								-- "...Hit" animations play after a grab connected: only a new shot can still reach you
+								if kind and (kind == "ranged" or not leaf:find("hit")) then
+									marks[#marks + 1] = { t = keyframe.Time, kind = kind }
+								end
+							end
+						end
+						table.sort(marks, function(a, b)
+							return a.t < b.t
+						end)
+					end
+					info[id] = { marks = marks, skip = victim or cinematic }
+				end)
+			end
+
+			do
+				local animations = ReplicatedStorage:FindFirstChild("Animations")
+				for _, folderName in ipairs({ "Attacks", "Items" }) do
+					local folder = animations and animations:FindFirstChild(folderName)
+					for _, anim in ipairs(folder and folder:GetDescendants() or {}) do
+						local id = anim:IsA("Animation") and anim.AnimationId:match("%d+")
+						if id then
+							local parts, node = {}, anim
+							while node and node ~= animations do
+								table.insert(parts, 1, node.Name)
+								node = node.Parent
+							end
+							local path = table.concat(parts, "/")
+							-- of the Global folder only M1s hit anyone
+							if not path:find("^Attacks/Global/") or path:find("^Attacks/Global/M1/") then
+								paths[id] = path
+							end
+						end
+					end
+				end
+				local queue, nextIndex = {}, 0
+				for id in pairs(paths) do
+					queue[#queue + 1] = id
+				end
+				for _ = 1, 4 do
+					task.spawn(function()
+						while not dead do
+							nextIndex += 1
+							local id = queue[nextIndex]
+							if not id then
+								break
+							end
+							load(id)
+							while loading[id] do
+								task.wait()
+							end
+						end
+					end)
+				end
+			end
+
+			local function marksFor(id)
+				local entry = info[id]
+				if not entry then
+					load(id)
+					return nil
+				end
+				if #entry.marks > 0 then
+					return entry.marks
+				end
+				local samples = not entry.skip and learned[id]
+				if samples and #samples >= 2 then
+					local sorted = table.clone(samples)
+					table.sort(sorted)
+					return { { t = sorted[math.ceil(#sorted / 2)], kind = "melee" } }
+				end
+				return nil
+			end
+
+			local function myRoot()
+				local char = LocalPlayer.Character
+				return char and char:FindFirstChild("HumanoidRootPart")
+			end
+
+			-- fn(track, id, distance, aim): aim is how directly the attacker faces you (1 = straight at you)
+			local function forEachAttack(fn)
+				local mine = myRoot()
+				if not mine then
+					return
+				end
+				for model in pairs(env.models()) do
+					local root = model ~= LocalPlayer.Character and model:FindFirstChild("HumanoidRootPart")
+					local hum = root and model:FindFirstChildOfClass("Humanoid")
+					local animator = hum and hum:FindFirstChildOfClass("Animator")
+					if animator then
+						local offset = mine.Position - root.Position
+						local distance = offset.Magnitude
+						if distance <= CFG.range.ranged then
+							local flat = Vector3.new(offset.X, 0, offset.Z)
+							local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+							local aim = (flat.Magnitude > 0.1 and look.Magnitude > 0.1) and look.Unit:Dot(flat.Unit) or 1
+							for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+								local anim = track.Animation
+								local id = anim and anim.AnimationId:match("%d+")
+								if id and paths[id] then
+									fn(track, id, distance, aim)
+								end
+							end
+						end
+					end
+				end
+			end
+
+			local function reaches(kind, distance, aim)
+				if distance > CFG.range[kind] then
+					return false
+				elseif kind == "melee" then
+					return distance < 6 or aim >= 0
+				elseif kind == "ranged" then
+					return aim >= CFG.rangedAim
+				end
+				return true
+			end
+
+			local function fire(reason)
+				if os.clock() >= pendingUntil and env.dodge() then
+					pendingUntil = os.clock() + 1.2 -- stays armed until the server confirms the dodge
+					print("[One-shot dodge] dash sent: " .. reason)
+					return true
+				end
+				return false
+			end
+
+			function api.confirm()
+				if api.armed then
+					api.armed = false
+					print("[One-shot dodge] perfect dodge confirmed")
+				end
+			end
+
+			function api.marks(id)
+				return marksFor(id)
+			end
+
+			local function scanAnimations(window)
+				local best, bestTime, bestKey, bestTrack
+				forEachAttack(function(track, id, distance, aim)
+					local speed = track.Speed
+					local marks = speed > 0.05 and marksFor(id)
+					if not marks then
+						return
+					end
+					local done = handled[track]
+					-- a replayed track starts over, so its marks count again
+					if not done or track.TimePosition < done.last - 0.05 then
+						done = { last = 0 }
+						handled[track] = done
+					end
+					done.last = track.TimePosition
+					for index, mark in ipairs(marks) do
+						local remaining = (mark.t - track.TimePosition) / speed
+						if not done[index] and remaining <= window and remaining >= -0.05 and reaches(mark.kind, distance, aim)
+							and (not bestTime or remaining < bestTime) then
+							best, bestTime, bestKey, bestTrack = paths[id], remaining, index, done
+						end
+					end
+				end)
+				if best and fire(string.format("%s, %.2f s before the hit", best, bestTime)) then
+					bestTrack[bestKey] = true
+				end
+			end
+
+			local repProjectiles, handler
+			pcall(function()
+				repProjectiles = require(ReplicatedStorage.Modules.Player.Replication.Projectiles)
+			end)
+			pcall(function()
+				handler = require(ReplicatedStorage.Projectiles.ProjectileHandler)
+			end)
+
+			local function projectileParts()
+				local parts = {}
+				local folder = workspace:FindFirstChild("Projectiles")
+				if repProjectiles and folder then
+					for _, config in ipairs(folder:GetChildren()) do
+						local projectile = repProjectiles.Get(config)
+						if projectile and projectile.Visual then
+							parts[#parts + 1] = projectile.Visual
+						end
+					end
+				end
+				if handler then
+					for projectile in pairs(handler.active_projectiles) do
+						local model = projectile.saucer and projectile.saucer.model
+						if model then
+							parts[#parts + 1] = model
+						end
+					end
+				end
+				return parts
+			end
+
+			local function scanProjectiles(window)
+				local mine = myRoot()
+				if not mine then
+					return
+				end
+				local now = os.clock()
+				for _, part in ipairs(projectileParts()) do
+					local position = part:IsA("BasePart") and part.Position or part:GetPivot().Position
+					local last = seen[part]
+					seen[part] = { position = position, at = now }
+					if api.armed and last and now > last.at and now - last.at < 0.2 then
+						local velocity = (position - last.position) / (now - last.at)
+						local speed = velocity.Magnitude
+						if speed > 5 and speed < CFG.maxProjectileSpeed then
+							local relative = position - mine.Position
+							local closestIn = -relative:Dot(velocity) / (speed * speed)
+							if closestIn > 0 and closestIn <= window
+								and (relative + velocity * closestIn).Magnitude <= CFG.projectileRadius then
+								fire(string.format("projectile %s, %.2f s away", part.Name, closestIn))
+							end
+						end
+					end
+				end
+			end
+
+			conns[1] = RunService.Heartbeat:Connect(function()
+				if dead or not api.armed or os.clock() < pendingUntil or not env.ready() then
+					return
+				end
+				-- the hit is decided on the server: allow for both trips plus your lead
+				local window = env.ping() + env.lead()
+				scanAnimations(window)
+				if api.armed then
+					scanProjectiles(window)
+				end
+			end)
+
+			-- attacks without hit markers: learn the hit time from the hits you take while exactly one is playing
+			local healthConn
+			local function watchHealth(char)
+				local hum = char:WaitForChild("Humanoid", 10)
+				if not hum or dead then
+					return
+				end
+				if healthConn then
+					healthConn:Disconnect()
+				end
+				local last = hum.Health
+				healthConn = hum.HealthChanged:Connect(function(health)
+					local lost = health < last
+					last = health
+					if not lost then
+						return
+					end
+					local count, foundId, foundTime = 0, nil, nil
+					forEachAttack(function(track, id, distance, aim)
+						count += 1
+						if distance <= CFG.learnRange and aim >= 0 and track.TimePosition < CFG.learnMaxTime then
+							foundId, foundTime = id, track.TimePosition
+						end
+					end)
+					local entry = foundId and info[foundId]
+					if count == 1 and entry and not entry.skip and #entry.marks == 0 then
+						local samples = learned[foundId] or {}
+						table.insert(samples, foundTime)
+						if #samples > 7 then
+							table.remove(samples, 1)
+						end
+						learned[foundId] = samples
+						print(string.format("[One-shot dodge] learned %s at %.2f s (%d/2)", paths[foundId], foundTime, #samples))
+						pcall(function()
+							writefile(CFG.file, HttpService:JSONEncode(learned))
+						end)
+					end
+				end)
+			end
+			if LocalPlayer.Character then
+				task.spawn(watchHealth, LocalPlayer.Character)
+			end
+			conns[2] = LocalPlayer.CharacterAdded:Connect(function(char)
+				api.armed = false
+				task.spawn(watchHealth, char)
+			end)
+
+			function api.coverage()
+				local total, marked, taught, loaded = 0, 0, 0, 0
+				for id in pairs(paths) do
+					total += 1
+					local entry = info[id]
+					if entry then
+						loaded += 1
+						if #entry.marks > 0 then
+							marked += 1
+						elseif learned[id] and #learned[id] >= 2 then
+							taught += 1
+						end
+					end
+				end
+				return { total = total, loaded = loaded, marked = marked, learned = taught }
+			end
+
+			function api.destroy()
+				dead, api.armed = true, false
+				for _, conn in ipairs(conns) do
+					conn:Disconnect()
+				end
+				if healthConn then
+					healthConn:Disconnect()
+				end
+			end
+
+			return api
+		end
+
+		oneShot = createOneShotDodge({
+			models = function()
+				return watched
+			end,
+			ready = function()
+				local combat = getCombat()
+				return canDodgeNow() and dodgeReady() and combat ~= nil
+					and not combat:GetState("Blocking") -- a blocked hit does not need the dodge
+					and not combat:GetState("Grabbed")
+					and not (combat.Cooldowns and combat.Cooldowns["Side Dash"])
+			end,
+			dodge = doDodge,
+			ping = pingSeconds,
+			lead = function()
+				return state.blkDodgeLead
+			end,
+		})
+	end
+	KEY_ACTIONS.blkKeyDodge = function()
+		if oneShot.armed then
+			oneShot.armed = false -- second press before a hit cancels
+		elseif not dead and canDodgeNow() then
+			blockUntil = 0 -- let go of an automatic block
+			oneShot.armed = true
+			local c = oneShot.coverage()
+			print(string.format("[One-shot dodge] armed (%d/%d animations read, %d with hit times, %d learned)",
+				c.loaded, c.total, c.marked, c.learned))
+		end
+	end
+
+	BlockerTab:CreateSection("Block")
+	charSlider("Block Delay", "blockDelay", 0, 1, 0.01, " s")
+	charSlider("Block Hold", "blockHold", 0.1, 1, 0.01, " s")
+	charSlider("Block Distance", "blockDistance", 0, 200, 1, " studs")
+
+	BlockerTab:CreateSection("Counter Move")
+	charSlider("Counter Delay", "counterDelay", 0, 5, 0.01, " s")
+	charSlider("Counter Distance", "counterDistance", 0, 200, 1, " studs")
+
+	BlockerTab:CreateSection("Precise Box")
+	addSlider(BlockerTab, "Box Length", "blkBoxL", 1, 200, 0.25, nil, " studs")
+	addSlider(BlockerTab, "Box Height", "blkBoxH", 1, 100, 0.25, nil, " studs")
+	addSlider(BlockerTab, "Box Width", "blkBoxW", 1, 200, 0.25, nil, " studs")
+	addSlider(BlockerTab, "Keep Stretch", "blkStretchHold", 0, 5, 0.01, nil, " s")
+	addSlider(BlockerTab, "Keep Turn", "blkTurnHold", 0, 5, 0.01, nil, " s")
+
+	BlockerTab:CreateSection("Predict")
+	addSlider(BlockerTab, "Predict Range", "blkRange", 1, 500, 1, nil, " studs")
+	addSlider(BlockerTab, "Fire After Animation", "blkPredictDelay", 0, 1, 0.01, nil, " s")
+
+	----------------------------------------------------------------------------------------------------------------
+	-- Loops: character follow, preview, range box
+	----------------------------------------------------------------------------------------------------------------
+	local followed, lastStatus, nextPoll = nil, nil, 0
+	connect(RunService.RenderStepped, function()
+		if dead then
+			return
+		end
+		local char = LocalPlayer.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		state.dodgeLive = state.blkDodge == true and repAttr("CurrentCharacter") == "Edgerunner"
+			and char ~= nil and not char:GetAttribute("Mech")
+
+		if state.blkPreview and root then
+			if not previewBox or not previewBox.Parent then
+				previewBox = newPart("PreviewBox", Color3.fromRGB(80, 160, 255), 0.6, workspace)
+			end
+			updateBox(char, previewBox)
+		end
+
+		if state.blkPredict and state.blkShowRange and root then
+			if not rangePart or not rangePart.Parent then
+				rangePart = newPart("PredictRange", Color3.fromRGB(255, 170, 60), 0.85, workspace)
+				local outline = Instance.new("SelectionBox")
+				outline.Adornee, outline.Color3, outline.LineThickness = rangePart, rangePart.Color, 0.05
+				outline.Parent = rangePart
+			end
+			local side = state.blkRange * 2
+			rangePart.Size = Vector3.new(side, side, side)
+			rangePart.CFrame = CFrame.new(root.Position)
+		elseif rangePart then
+			rangePart:Destroy()
+			rangePart = nil
+		end
+
+		if os.clock() >= nextPoll then
+			nextPoll = os.clock() + 0.25
+			local c = currentCharacter()
+			if c and c ~= followed then
+				followed = c
+				applyCharacter(c)
+				pcall(charDropdown.Set, charDropdown, { c.name })
+			end
+			local move, key = findCounter()
+			local text = string.format("Playing: %s | Ultimate: %s\nCounter ready: %s\nPing: %d ms", c and c.name or "unknown",
+				inUltimate() and "yes" or "no", move and (move .. " [" .. key.Name .. "]") or "none", math.floor(roundTrip * 1000 + 0.5))
+			if text ~= lastStatus then
+				lastStatus = text
+				pcall(status.Set, status, { Title = "Status", Content = text })
+			end
+		end
+	end)
+
+	task.spawn(function()
+		for _, name in ipairs({ "Counter Delay", "Counter Distance" }) do
+			counterElements[#counterElements + 1] = findElement(name)
+		end
+		local toggleFrame = findElement("Perfect Dodge")
+		if toggleFrame then
+			-- the key button and slider sit in the same list; the button's name starts with its title
+			for _, frame in ipairs(toggleFrame.Parent:GetChildren()) do
+				if frame == toggleFrame or frame.Name == "Dodge Recharge" or frame.Name == "Dodge Lead" or frame.Name:find("Perfect Dodge Key", 1, true) == 1 then
+					dodgeElements[#dodgeElements + 1] = frame
+				end
+			end
+		end
+		applyCharacter(selected)
+	end)
+
+	-- hide the game's perfect dodge camera effect and FOV change while Perfect Dodge is on
+	local okSandy, sandy = pcall(require, ReplicatedStorage.Modules.Player.Replication.VFX.Edgerunner.Sandevistan)
+	if okSandy and type(sandy.DoPerfectDodge) == "function" then
+		local original = sandy.DoPerfectDodge
+		sandy.DoPerfectDodge = function(character, stop, ...)
+			if (state.dodgeLive or os.clock() - lastSentAt < 1) and not stop and character == LocalPlayer.Character then
+				return
+			end
+			return original(character, stop, ...)
+		end
+		HOOK_UNDO[#HOOK_UNDO + 1] = function()
+			sandy.DoPerfectDodge = original
+		end
+	end
+
+	-- dot beside the hotbar: lime = perfect dodge ready, red = recharging
+	local DOT_READY, DOT_WAIT = Color3.fromRGB(147, 255, 0), Color3.fromRGB(255, 45, 45)
+	local DOT_ARMED = Color3.fromRGB(0, 170, 255)
+	local dotGui = Instance.new("ScreenGui")
+	dotGui.Name = "MaxsBlockerDodgeDot"
+	dotGui.ResetOnSpawn = false
+	dotGui.DisplayOrder = 50
+	local dot = Instance.new("Frame")
+	dot.AnchorPoint = Vector2.new(0.5, 0.5)
+	dot.BorderSizePixel = 0
+	dot.BackgroundColor3 = DOT_READY
+	dot.Visible = false
+	dot.Parent = dotGui
+	Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+	local outline = Instance.new("UIStroke")
+	outline.Thickness = 1
+	outline.Color = Color3.fromRGB(0, 0, 0)
+	outline.Parent = dot
+	dotGui.Parent = guiRoots()[1]
+
+	local hotbar, shownColor
+	connect(RunService.RenderStepped, function()
+		local main = LocalPlayer.PlayerGui:FindFirstChild("Main")
+		if not (hotbar and hotbar:IsDescendantOf(LocalPlayer.PlayerGui)) then
+			hotbar = main and main:FindFirstChild("Hotbar", true)
+		end
+		local last -- rightmost move slot
+		if hotbar and canDodgeNow() then
+			for _, slot in ipairs(hotbar:GetChildren()) do
+				if slot:IsA("GuiObject") and slot.Visible and slot:FindFirstChild("Button")
+					and (not last or slot.AbsolutePosition.X > last.AbsolutePosition.X) then
+					last = slot
+				end
+			end
+		end
+		dot.Visible = last ~= nil
+		if not last then
+			return
+		end
+		local position, size = last.AbsolutePosition, last.AbsoluteSize
+		dotGui.IgnoreGuiInset = main.IgnoreGuiInset
+		dot.Size = UDim2.fromOffset(size.X * 0.1, size.X * 0.1)
+		-- the ScreenGui starts above the slot coordinates (top bar inset), so subtract its own origin
+		local origin = dotGui.AbsolutePosition
+		dot.Position = UDim2.fromOffset(position.X + size.X * 1.2 - origin.X, position.Y - origin.Y)
+		local color = not dodgeReady() and DOT_WAIT or (oneShot.armed and DOT_ARMED or DOT_READY)
+		if color ~= shownColor then
+			shownColor = color
+			game:GetService("TweenService"):Create(dot, TweenInfo.new(0.35, Enum.EasingStyle.Sine), {
+				BackgroundColor3 = color,
+			}):Play()
+		end
+	end)
+
+	-- runs from the hub's Destroy GUI button
+	HOOK_UNDO[#HOOK_UNDO + 1] = function()
+		dead = true
+		state.dodgeLive = false
+		oneShot.destroy()
+		dotGui:Destroy()
+		for _, c in ipairs(conns) do
+			c:Disconnect()
+		end
+		for model in pairs(watched) do
+			unwatch(model)
+		end
+		for key in pairs(heldKeys) do
+			sendKey(key, false)
+		end
+		for _, part in pairs({ boxFolder, previewBox, rangePart }) do
+			part:Destroy()
+		end
+	end
+end, function(err)
+	warn("[JumpShowdownHub] Max's Blocker failed to load:", err, debug.traceback())
+end)
+
+-- =====================================================================================================================
 -- Tab: Items
 -- =====================================================================================================================
 local ItemTab = Window:CreateTab("Items", 4483362458)
